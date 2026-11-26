@@ -1,0 +1,145 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@layer base {
+  :root {
+    --kyros-bg: #050814;
+    --kyros-surface: rgba(12, 20, 40, 0.78);
+    --kyros-surface-solid: #0b1327;
+    --kyros-border: rgba(56, 189, 248, 0.16);
+    --kyros-cyan: #22d3ee;
+    --kyros-violet: #8b5cf6;
+  }
+
+  html {
+    font-family: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
+    background-color: var(--kyros-bg);
+    color-scheme: dark;
+  }
+
+  h1, h2, h3, .font-display {
+    font-family: 'Outfit', 'Plus Jakarta Sans', system-ui, sans-serif;
+  }
+
+  .font-mono-tabular {
+    font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+/* Controlled futuristic background field matching KYROS reference */
+.kyros-canvas {
+  background-color: #050814;
+  background-image:
+    radial-gradient(ellipse 75% 45% at 50% -10%, rgba(14, 165, 233, 0.16), transparent 65%),
+    radial-gradient(ellipse 50% 40% at 85% 15%, rgba(124, 58, 237, 0.12), transparent 60%),
+    radial-gradient(ellipse 55% 40% at 15% 85%, rgba(6, 182, 212, 0.08), transparent 60%);
+}
+
+.kyros-canvas-midnight {
+  background-color: #02040a;
+  background-image:
+    radial-gradient(ellipse 65% 40% at 50% -10%, rgba(56, 189, 248, 0.1), transparent 65%);
+}
+
+/* Single-elevation translucent glass surface */
+.kyros-panel {
+  background: linear-gradient(155deg, rgba(16, 26, 52, 0.82) 0%, rgba(9, 15, 32, 0.88) 100%);
+  border: 1px solid rgba(56, 189, 248, 0.15);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.04);
+  backdrop-filter: blur(14px);
+}
+
+.kyros-panel-subtle {
+  background: rgba(11, 19, 39, 0.64);
+  border: 1px solid rgba(148, 163, 184, 0.12);
+}
+
+/* KYROS Core Orb lightweight compositor-only animations */
+@keyframes kyros-breathe {
+  0%, 100% { transform: scale(1); opacity: 0.82; }
+  50% { transform: scale(1.045); opacity: 1; }
+}
+
+@keyframes kyros-spin-slow {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+
+@keyframes kyros-spin-reverse {
+  from { transform: rotate(360deg); }
+  to { transform: rotate(0deg); }
+}
+
+@keyframes kyros-ripple {
+  0% { transform: scale(0.88); opacity: 0.75; }
+  100% { transform: scale(1.32); opacity: 0; }
+}
+
+@keyframes kyros-pulse-ring {
+  0%, 100% { transform: scale(1); opacity: 0.6; }
+  50% { transform: scale(1.1); opacity: 1; }
+}
+
+.animate-kyros-breathe {
+  animation: kyros-breathe 4.2s ease-in-out infinite;
+}
+
+.animate-kyros-spin {
+  animation: kyros-spin-slow 8s linear infinite;
+}
+
+.animate-kyros-spin-fast {
+  animation: kyros-spin-slow 2.6s linear infinite;
+}
+
+.animate-kyros-spin-reverse {
+  animation: kyros-spin-reverse 6s linear infinite;
+}
+
+.animate-kyros-ripple {
+  animation: kyros-ripple 1.8s cubic-bezier(0.16, 1, 0.3, 1) infinite;
+}
+
+.animate-kyros-pulse {
+  animation: kyros-pulse-ring 1.3s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-kyros-breathe,
+  .animate-kyros-spin,
+  .animate-kyros-spin-fast,
+  .animate-kyros-spin-reverse,
+  .animate-kyros-ripple,
+  .animate-kyros-pulse {
+    animation: none !important;
+  }
+}
+
+.reduced-motion .animate-kyros-breathe,
+.reduced-motion .animate-kyros-spin,
+.reduced-motion .animate-kyros-spin-fast,
+.reduced-motion .animate-kyros-spin-reverse,
+.reduced-motion .animate-kyros-ripple,
+.reduced-motion .animate-kyros-pulse {
+  animation: none !important;
+}
+
+/* Custom sleek scrollbars */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(100, 116, 139, 0.28);
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(34, 211, 238, 0.45);
+}

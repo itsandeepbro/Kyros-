@@ -1,0 +1,6 @@
+{
+  "name": "KYROS",
+  "description": "Personal AI Command Center combining conversational intelligence, deterministic command orchestration, optional Hermes integration, and a complete Intelligent Study Manager.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

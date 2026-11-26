@@ -1,0 +1,871 @@
+import 'dotenv/config';
+import express from 'express';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { GoogleGenAI } from '@google/genai';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+
+const app = express();
+const PORT = Number(process.env.PORT || 3000);
+
+app.use(express.json({ limit: '2mb' }));
+
+// --- Security: Safe Outbound URL Validation ---
+// Allows local Ollama/Hermes endpoints (localhost/127.0.0.1) and HTTPS external APIs,
+// while strictly blocking cloud metadata services, link-local ranges, and non-HTTP(S) schemes.
+function validateEndpointUrl(rawUrl: string, allowLoopback: boolean): URL {
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl.trim());
+  } catch {
+    throw new Error('Invalid endpoint URL format.');
+  }
+
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    throw new Error('Only http and https protocols are permitted.');
+  }
+
+  const host = parsed.hostname.toLowerCase();
+  const blockedHosts = new Set([
+    '169.254.169.254',
+    'metadata.google.internal',
+    'metadata.goog',
+    '0.0.0.0',
+    '[::]',
+  ]);
+
+  if (blockedHosts.has(host) || host.startsWith('169.254.') || host.startsWith('fe80:') || host.startsWith('[fe80:')) {
+    throw new Error('Access to link-local or cloud metadata addresses is blocked.');
+  }
+
+  const isLoopback = host === 'localhost' || host === '127.0.0.1' || host === '::1' || host === '[::1]';
+  if (isLoopback && !allowLoopback) {
+    throw new Error('Loopback addresses are only allowed for local Ollama or Hermes bridges.');
+  }
+
+  if (!isLoopback && parsed.protocol !== 'https:') {
+    // Allow explicit local LAN IPs only for Ollama/Hermes if http, otherwise require https for remote hosts
+    const isPrivateLan =
+      host.startsWith('192.168.') ||
+      host.startsWith('10.') ||
+      /^172\.(1[6-9]|2\d|3[01])\./.test(host);
+    if (!allowLoopback || !isPrivateLan) {
+      throw new Error('Remote API endpoints must use HTTPS.');
+    }
+  }
+
+  return parsed;
+}
+
+// --- Gemini Client Helper ---
+function getGeminiClient(): GoogleGenAI | null {
+  const apiKey = process.env.GEMINI_API_KEY?.trim();
+  if (!apiKey || apiKey === 'MY_GEMINI_API_KEY') {
+    return null;
+  }
+  return new GoogleGenAI({
+    apiKey,
+    httpOptions: {
+      headers: {
+        'User-Agent': 'aistudio-build',
+      },
+    },
+  });
+}
+
+// --- Real OS CPU Delta Sampling ---
+let prevCpuSnapshot = os.cpus();
+
+function sampleCpuUsagePercent(): number {
+  const current = os.cpus();
+  let idleDiff = 0;
+  let totalDiff = 0;
+
+  for (let i = 0; i < current.length; i++) {
+    const prevTimes = prevCpuSnapshot[i]?.times;
+    const curTimes = current[i].times;
+    if (!prevTimes) continue;
+    const prevTotal = prevTimes.user + prevTimes.nice + prevTimes.sys + prevTimes.idle + prevTimes.irq;
+    const curTotal = curTimes.user + curTimes.nice + curTimes.sys + curTimes.idle + curTimes.irq;
+    idleDiff += Math.max(0, curTimes.idle - prevTimes.idle);
+    totalDiff += Math.max(0, curTotal - prevTotal);
+  }
+  prevCpuSnapshot = current;
+
+  if (totalDiff === 0) {
+    const load1 = os.loadavg()[0] || 0;
+    const cores = Math.max(1, current.length);
+    return Math.min(100, Math.round((load1 / cores) * 100));
+  }
+  return Math.max(0, Math.min(100, Math.round(((totalDiff - idleDiff) / totalDiff) * 100)));
+}
+
+// --- API: Real System Metrics ---
+app.get('/api/system/metrics', (_req, res) => {
+  const totalMem = os.totalmem();
+  const freeMem = os.freemem();
+  const usedMem = Math.max(0, totalMem - freeMem);
+  const ramPercent = totalMem > 0 ? Math.round((usedMem / totalMem) * 100) : 0;
+  const cpuPercent = sampleCpuUsagePercent();
+  const cpus = os.cpus();
+  const memUsage = process.memoryUsage();
+
+  res.json({
+    source: 'kyros-host-os',
+    timestamp: Date.now(),
+    cpu: {
+      usagePercent: cpuPercent,
+      cores: cpus.length,
+      model: cpus[0]?.model || 'Host CPU',
+      loadAvg: os.loadavg().map((n) => Number(n.toFixed(2))),
+    },
+    ram: {
+      usagePercent: ramPercent,
+      usedBytes: usedMem,
+      totalBytes: totalMem,
+      freeBytes: freeMem,
+    },
+    process: {
+      uptimeSeconds: Math.floor(process.uptime()),
+      rssBytes: memUsage.rss,
+      heapUsedBytes: memUsage.heapUsed,
+      nodeVersion: process.version,
+      platform: os.platform(),
+      arch: os.arch(),
+    },
+  });
+});
+
+// --- API: Provider & Integration Environment Status (Never exposes keys) ---
+app.get('/api/providers/status', (_req, res) => {
+  const hasGemini = Boolean(process.env.GEMINI_API_KEY && process.env.GEMINI_API_KEY !== 'MY_GEMINI_API_KEY');
+  const hasOpenAI = Boolean(process.env.OPENAI_API_KEY && process.env.OPENAI_API_KEY.trim().length > 0);
+  const openAIBaseUrl = process.env.OPENAI_BASE_URL?.trim() || 'https://api.openai.com/v1';
+  const ollamaBaseUrl = process.env.OLLAMA_BASE_URL?.trim() || 'http://127.0.0.1:11434';
+  const hermesBaseUrl = process.env.HERMES_BASE_URL?.trim() || '';
+
+  res.json({
+    gemini: {
+      configured: hasGemini,
+      defaultModel: 'gemini-4-hydrogen',
+      supportedModels: ['gemini-4-hydrogen', 'gemini-3.1-flash-lite'],
+      authSource: hasGemini ? 'Server environment (GEMINI_API_KEY)' : 'Not configured in server Secrets',
+    },
+    ollama: {
+      configured: true,
+      defaultBaseUrl: ollamaBaseUrl,
+      defaultModel: process.env.OLLAMA_MODEL?.trim() || 'llama3.2',
+      apiModes: ['native', 'openai-compatible'],
+    },
+    openai: {
+      configured: hasOpenAI,
+      defaultBaseUrl: openAIBaseUrl,
+      defaultModel: process.env.OPENAI_MODEL?.trim() || 'gpt-4o-mini',
+      authSource: hasOpenAI ? 'Server environment (OPENAI_API_KEY)' : 'Set OPENAI_API_KEY in server Secrets',
+    },
+    hermes: {
+      configured: Boolean(hermesBaseUrl),
+      defaultBaseUrl: hermesBaseUrl,
+    },
+  });
+});
+
+interface ChatMessageInput {
+  role: 'user' | 'assistant' | 'system';
+  content: string;
+}
+
+interface ChatRequestPayload {
+  provider: 'gemini' | 'ollama' | 'openai';
+  model?: string;
+  baseUrl?: string;
+  ollamaApiMode?: 'native' | 'openai-compatible';
+  stream?: boolean;
+  timeoutMs?: number;
+  systemInstruction?: string;
+  messages: ChatMessageInput[];
+}
+
+function clampTimeout(ms?: number): number {
+  if (!ms || Number.isNaN(ms)) return 45000;
+  return Math.max(5000, Math.min(180000, Math.floor(ms)));
+}
+
+// --- API: Test Actual Chat Completion (Never relies on model list alone) ---
+app.post('/api/ai/test', async (req, res) => {
+  const { provider, model, baseUrl, ollamaApiMode, timeoutMs } = req.body as Partial<ChatRequestPayload>;
+  const startedAt = Date.now();
+  const timeout = clampTimeout(timeoutMs ?? 20000);
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeout);
+
+  try {
+    if (provider === 'gemini') {
+      const ai = getGeminiClient();
+      if (!ai) {
+        clearTimeout(timer);
+        return res.status(400).json({
+          ok: false,
+          provider: 'gemini',
+          latencyMs: Date.now() - startedAt,
+          error: 'GEMINI_API_KEY is not configured in server Secrets.',
+        });
+      }
+      const targetModel = (model && ['gemini-4-hydrogen', 'gemini-3.1-flash-lite'].includes(model))
+        ? model
+        : 'gemini-4-hydrogen';
+
+      const response = await ai.models.generateContent({
+        model: targetModel,
+        contents: 'Reply with exactly: KYROS connection verified.',
+        config: {
+          systemInstruction: 'Respond concisely in one short sentence.',
+        },
+      });
+      clearTimeout(timer);
+      const reply = (response.text || '').trim();
+      if (!reply) {
+        return res.status(502).json({
+          ok: false,
+          provider: 'gemini',
+          model: targetModel,
+          latencyMs: Date.now() - startedAt,
+          error: 'Model returned an empty completion payload.',
+        });
+      }
+      return res.json({
+        ok: true,
+        provider: 'gemini',
+        model: targetModel,
+        latencyMs: Date.now() - startedAt,
+        sampleReply: reply.slice(0, 140),
+        capabilities: { streaming: true, systemInstruction: true, toolCalling: true },
+      });
+    }
+
+    if (provider === 'ollama') {
+      const resolvedBase = (baseUrl || process.env.OLLAMA_BASE_URL || 'http://127.0.0.1:11434').replace(/\/+$/, '');
+      const validated = validateEndpointUrl(resolvedBase, true);
+      const targetModel = (model || process.env.OLLAMA_MODEL || 'llama3.2').trim();
+      const mode = ollamaApiMode === 'openai-compatible' ? 'openai-compatible' : 'native';
+      const endpoint = mode === 'native'
+        ? `${validated.origin}/api/chat`
+        : `${validated.origin}/v1/chat/completions`;
+
+      const body = mode === 'native'
+        ? {
+            model: targetModel,
+            stream: false,
+            messages: [{ role: 'user', content: 'Reply with: OK' }],
+          }
+        : {
+            model: targetModel,
+            stream: false,
+            messages: [{ role: 'user', content: 'Reply with: OK' }],
+          };
+
+      const upstream = await fetch(endpoint, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+        signal: controller.signal,
+      });
+
+      clearTimeout(timer);
+      if (!upstream.ok) {
+        const errText = await upstream.text().catch(() => '');
+        return res.status(502).json({
+          ok: false,
+          provider: 'ollama',
+          model: targetModel,
+          latencyMs: Date.now() - startedAt,
+          error: `Ollama completion failed (${upstream.status}): ${errText.slice(0, 220) || upstream.statusText}`,
+        });
+      }
+
+      const json = await upstream.json() as Record<string, unknown>;
+      const reply = mode === 'native'
+        ? String((json.message as { content?: string } | undefined)?.content || '').trim()
+        : String(((json.choices as Array<{ message?: { content?: string } }> | undefined)?.[0]?.message?.content) || '').trim();
+
+      if (!reply) {
+        return res.status(502).json({
+          ok: false,
+          provider: 'ollama',
+          model: targetModel,
+          latencyMs: Date.now() - startedAt,
+          error: 'Ollama responded without completion text. Verify the model is pulled and supports chat.',
+        });
+      }
+
+      return res.json({
+        ok: true,
+        provider: 'ollama',
+        model: targetModel,
+        latencyMs: Date.now() - startedAt,
+        sampleReply: reply.slice(0, 140),
+        capabilities: { streaming: true, systemInstruction: true, toolCalling: false },
+      });
+    }
+
+    if (provider === 'openai') {
+      const apiKey = process.env.OPENAI_API_KEY?.trim();
+      if (!apiKey) {
+        clearTimeout(timer);
+        return res.status(400).json({
+          ok: false,
+          provider: 'openai',
+          latencyMs: Date.now() - startedAt,
+          error: 'OPENAI_API_KEY is not configured in server environment Secrets.',
+        });
+      }
+      const resolvedBase = (baseUrl || process.env.OPENAI_BASE_URL || 'https://api.openai.com/v1').replace(/\/+$/, '');
+      const validated = validateEndpointUrl(resolvedBase, false);
+      const targetModel = (model || process.env.OPENAI_MODEL || 'gpt-4o-mini').trim();
+      const basePath = validated.pathname.replace(/\/+$/, '');
+      const endpoint = `${validated.origin}${basePath.endsWith('/v1') ? basePath : `${basePath}/v1`}/chat/completions`;
+
+      const upstream = await fetch(endpoint, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${apiKey}`,
+        },
+        body: JSON.stringify({
+          model: targetModel,
+          stream: false,
+          messages: [{ role: 'user', content: 'Reply with: KYROS connection verified.' }],
+          max_tokens: 32,
+        }),
+        signal: controller.signal,
+      });
+
+      clearTimeout(timer);
+      if (!upstream.ok) {
+        const errText = await upstream.text().catch(() => '');
+        return res.status(502).json({
+          ok: false,
+          provider: 'openai',
+          model: targetModel,
+          latencyMs: Date.now() - startedAt,
+          error: `OpenAI-compatible completion failed (${upstream.status}): ${errText.slice(0, 220) || upstream.statusText}`,
+        });
+      }
+
+      const json = await upstream.json() as { choices?: Array<{ message?: { content?: string } }> };
+      const reply = (json.choices?.[0]?.message?.content || '').trim();
+      if (!reply) {
+        return res.status(502).json({
+          ok: false,
+          provider: 'openai',
+          model: targetModel,
+          latencyMs: Date.now() - startedAt,
+          error: 'Provider returned an empty completion response.',
+        });
+      }
+
+      return res.json({
+        ok: true,
+        provider: 'openai',
+        model: targetModel,
+        latencyMs: Date.now() - startedAt,
+        sampleReply: reply.slice(0, 140),
+        capabilities: { streaming: true, systemInstruction: true, toolCalling: true },
+      });
+    }
+
+    clearTimeout(timer);
+    return res.status(400).json({ ok: false, error: 'Unsupported provider specified.' });
+  } catch (err) {
+    clearTimeout(timer);
+    const isAbort = err instanceof Error && err.name === 'AbortError';
+    const message = isAbort
+      ? `Connection test timed out after ${Math.round(timeout / 1000)}s.`
+      : err instanceof Error
+        ? err.message
+        : 'Connection test failed.';
+    return res.status(isAbort ? 504 : 502).json({
+      ok: false,
+      provider,
+      latencyMs: Date.now() - startedAt,
+      error: message,
+    });
+  }
+});
+
+// --- API: Unified Streaming & Non-Streaming AI Chat Proxy ---
+app.post('/api/ai/chat', async (req, res) => {
+  const payload = req.body as Partial<ChatRequestPayload>;
+  const provider = payload.provider || 'gemini';
+  const messages = Array.isArray(payload.messages) ? payload.messages : [];
+  const wantsStream = payload.stream !== false;
+  const timeoutMs = clampTimeout(payload.timeoutMs);
+
+  if (messages.length === 0) {
+    return res.status(400).json({ error: 'At least one message is required.' });
+  }
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  req.on('close', () => {
+    controller.abort();
+    clearTimeout(timer);
+  });
+
+  const sendSseEvent = (event: string, data: unknown) => {
+    if (!res.writableEnded) {
+      res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+    }
+  };
+
+  try {
+    if (provider === 'gemini') {
+      const ai = getGeminiClient();
+      if (!ai) {
+        clearTimeout(timer);
+        return res.status(400).json({
+          error: 'Gemini API key is not configured. Add GEMINI_API_KEY in Settings > Secrets.',
+        });
+      }
+
+      const allowedModels = ['gemini-4-hydrogen', 'gemini-3.1-flash-lite'];
+      const targetModel = payload.model && allowedModels.includes(payload.model)
+        ? payload.model
+        : 'gemini-4-hydrogen';
+
+      const contents = messages
+        .filter((m) => m.role === 'user' || m.role === 'assistant')
+        .map((m) => ({
+          role: m.role === 'assistant' ? 'model' : 'user',
+          parts: [{ text: String(m.content || '') }],
+        }));
+
+      const systemInstruction = payload.systemInstruction ||
+        'You are KYROS, a calm, concise, intelligent personal AI command center assistant inspired by JARVIS. Never fabricate live system metrics, completed actions, or study data.';
+
+      if (wantsStream) {
+        res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+        res.setHeader('Cache-Control', 'no-cache, no-transform');
+        res.setHeader('Connection', 'keep-alive');
+        res.flushHeaders?.();
+
+        const streamResp = await ai.models.generateContentStream({
+          model: targetModel,
+          contents,
+          config: { systemInstruction },
+        });
+
+        let fullText = '';
+        for await (const chunk of streamResp) {
+          if (controller.signal.aborted) break;
+          const delta = chunk.text || '';
+          if (delta) {
+            fullText += delta;
+            sendSseEvent('delta', { text: delta });
+          }
+        }
+        clearTimeout(timer);
+        sendSseEvent('done', { provider: 'gemini', model: targetModel, text: fullText });
+        return res.end();
+      } else {
+        const resp = await ai.models.generateContent({
+          model: targetModel,
+          contents,
+          config: { systemInstruction },
+        });
+        clearTimeout(timer);
+        return res.json({
+          provider: 'gemini',
+          model: targetModel,
+          text: resp.text || '',
+        });
+      }
+    }
+
+    if (provider === 'ollama') {
+      const resolvedBase = (payload.baseUrl || process.env.OLLAMA_BASE_URL || 'http://127.0.0.1:11434').replace(/\/+$/, '');
+      const validated = validateEndpointUrl(resolvedBase, true);
+      const targetModel = (payload.model || process.env.OLLAMA_MODEL || 'llama3.2').trim();
+      const mode = payload.ollamaApiMode === 'openai-compatible' ? 'openai-compatible' : 'native';
+      const endpoint = mode === 'native'
+        ? `${validated.origin}/api/chat`
+        : `${validated.origin}/v1/chat/completions`;
+
+      const formattedMessages = [
+        ...(payload.systemInstruction ? [{ role: 'system', content: payload.systemInstruction }] : []),
+        ...messages.map((m) => ({ role: m.role, content: String(m.content || '') })),
+      ];
+
+      const upstream = await fetch(endpoint, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          model: targetModel,
+          stream: wantsStream,
+          messages: formattedMessages,
+        }),
+        signal: controller.signal,
+      });
+
+      if (!upstream.ok) {
+        clearTimeout(timer);
+        const errBody = await upstream.text().catch(() => '');
+        return res.status(502).json({
+          error: `Ollama request failed (${upstream.status}): ${errBody.slice(0, 260) || upstream.statusText}`,
+        });
+      }
+
+      if (!wantsStream) {
+        const json = await upstream.json() as Record<string, unknown>;
+        clearTimeout(timer);
+        const text = mode === 'native'
+          ? String((json.message as { content?: string } | undefined)?.content || '')
+          : String(((json.choices as Array<{ message?: { content?: string } }> | undefined)?.[0]?.message?.content) || '');
+        return res.json({ provider: 'ollama', model: targetModel, text });
+      }
+
+      res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+      res.setHeader('Cache-Control', 'no-cache, no-transform');
+      res.setHeader('Connection', 'keep-alive');
+      res.flushHeaders?.();
+
+      const reader = upstream.body?.getReader();
+      if (!reader) {
+        clearTimeout(timer);
+        sendSseEvent('error', { error: 'Upstream stream body unavailable.' });
+        return res.end();
+      }
+
+      const decoder = new TextDecoder();
+      let buffer = '';
+      let fullText = '';
+
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done || controller.signal.aborted) break;
+        buffer += decoder.decode(value, { stream: true });
+        const lines = buffer.split('\n');
+        buffer = lines.pop() || '';
+
+        for (const rawLine of lines) {
+          const line = rawLine.trim();
+          if (!line) continue;
+          if (mode === 'native') {
+            try {
+              const parsed = JSON.parse(line) as { message?: { content?: string }; done?: boolean };
+              const delta = parsed.message?.content || '';
+              if (delta) {
+                fullText += delta;
+                sendSseEvent('delta', { text: delta });
+              }
+            } catch {
+              // skip malformed chunk
+            }
+          } else {
+            if (!line.startsWith('data:')) continue;
+            const dataStr = line.slice(5).trim();
+            if (dataStr === '[DONE]') continue;
+            try {
+              const parsed = JSON.parse(dataStr) as { choices?: Array<{ delta?: { content?: string } }> };
+              const delta = parsed.choices?.[0]?.delta?.content || '';
+              if (delta) {
+                fullText += delta;
+                sendSseEvent('delta', { text: delta });
+              }
+            } catch {
+              // skip malformed chunk
+            }
+          }
+        }
+      }
+
+      clearTimeout(timer);
+      sendSseEvent('done', { provider: 'ollama', model: targetModel, text: fullText });
+      return res.end();
+    }
+
+    if (provider === 'openai') {
+      const apiKey = process.env.OPENAI_API_KEY?.trim();
+      if (!apiKey) {
+        clearTimeout(timer);
+        return res.status(400).json({
+          error: 'OPENAI_API_KEY is not configured in server environment Secrets.',
+        });
+      }
+
+      const resolvedBase = (payload.baseUrl || process.env.OPENAI_BASE_URL || 'https://api.openai.com/v1').replace(/\/+$/, '');
+      const validated = validateEndpointUrl(resolvedBase, false);
+      const targetModel = (payload.model || process.env.OPENAI_MODEL || 'gpt-4o-mini').trim();
+      const basePath = validated.pathname.replace(/\/+$/, '');
+      const endpoint = `${validated.origin}${basePath.endsWith('/v1') ? basePath : `${basePath}/v1`}/chat/completions`;
+
+      const formattedMessages = [
+        ...(payload.systemInstruction ? [{ role: 'system', content: payload.systemInstruction }] : []),
+        ...messages.map((m) => ({ role: m.role, content: String(m.content || '') })),
+      ];
+
+      const upstream = await fetch(endpoint, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${apiKey}`,
+        },
+        body: JSON.stringify({
+          model: targetModel,
+          stream: wantsStream,
+          messages: formattedMessages,
+        }),
+        signal: controller.signal,
+      });
+
+      if (!upstream.ok) {
+        clearTimeout(timer);
+        const errBody = await upstream.text().catch(() => '');
+        return res.status(502).json({
+          error: `OpenAI-compatible request failed (${upstream.status}): ${errBody.slice(0, 260) || upstream.statusText}`,
+        });
+      }
+
+      if (!wantsStream) {
+        const json = await upstream.json() as { choices?: Array<{ message?: { content?: string } }> };
+        clearTimeout(timer);
+        return res.json({
+          provider: 'openai',
+          model: targetModel,
+          text: json.choices?.[0]?.message?.content || '',
+        });
+      }
+
+      res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+      res.setHeader('Cache-Control', 'no-cache, no-transform');
+      res.setHeader('Connection', 'keep-alive');
+      res.flushHeaders?.();
+
+      const reader = upstream.body?.getReader();
+      if (!reader) {
+        clearTimeout(timer);
+        sendSseEvent('error', { error: 'Upstream stream unavailable.' });
+        return res.end();
+      }
+
+      const decoder = new TextDecoder();
+      let buffer = '';
+      let fullText = '';
+
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done || controller.signal.aborted) break;
+        buffer += decoder.decode(value, { stream: true });
+        const lines = buffer.split('\n');
+        buffer = lines.pop() || '';
+
+        for (const rawLine of lines) {
+          const line = rawLine.trim();
+          if (!line.startsWith('data:')) continue;
+          const dataStr = line.slice(5).trim();
+          if (dataStr === '[DONE]') continue;
+          try {
+            const parsed = JSON.parse(dataStr) as { choices?: Array<{ delta?: { content?: string } }> };
+            const delta = parsed.choices?.[0]?.delta?.content || '';
+            if (delta) {
+              fullText += delta;
+              sendSseEvent('delta', { text: delta });
+            }
+          } catch {
+            // skip partial line
+          }
+        }
+      }
+
+      clearTimeout(timer);
+      sendSseEvent('done', { provider: 'openai', model: targetModel, text: fullText });
+      return res.end();
+    }
+
+    clearTimeout(timer);
+    return res.status(400).json({ error: 'Unknown AI provider.' });
+  } catch (err) {
+    clearTimeout(timer);
+    const isAbort = err instanceof Error && err.name === 'AbortError';
+    const message = isAbort
+      ? `Request cancelled or timed out after ${Math.round(timeoutMs / 1000)}s.`
+      : err instanceof Error
+        ? err.message
+        : 'AI request failed.';
+
+    if (res.headersSent) {
+      sendSseEvent('error', { error: message });
+      return res.end();
+    }
+    return res.status(isAbort ? 504 : 500).json({ error: message });
+  }
+});
+
+// --- API: Hermes Non-Destructive Bridge Adapter (Capability Discovery & Delegation) ---
+app.post('/api/hermes/discover', async (req, res) => {
+  const { baseUrl, timeoutMs } = req.body as { baseUrl?: string; timeoutMs?: number };
+  const targetUrl = (baseUrl || process.env.HERMES_BASE_URL || '').trim().replace(/\/+$/, '');
+  const startedAt = Date.now();
+
+  if (!targetUrl) {
+    return res.json({
+      connected: false,
+      status: 'unconfigured',
+      latencyMs: 0,
+      message: 'Hermes bridge URL is not configured. KYROS remains fully operational offline from Hermes.',
+      capabilities: {
+        chat: false,
+        sessions: false,
+        history: false,
+        memory: false,
+        tools: false,
+        streaming: false,
+      },
+    });
+  }
+
+  const controller = new AbortController();
+  const timeout = clampTimeout(timeoutMs ?? 8000);
+  const timer = setTimeout(() => controller.abort(), timeout);
+
+  try {
+    const validated = validateEndpointUrl(targetUrl, true);
+    const headers: Record<string, string> = { Accept: 'application/json' };
+    if (process.env.HERMES_API_KEY) {
+      headers.Authorization = `Bearer ${process.env.HERMES_API_KEY}`;
+    }
+
+    const healthResp = await fetch(`${validated.origin}${validated.pathname.replace(/\/+$/, '')}/health`, {
+      method: 'GET',
+      headers,
+      signal: controller.signal,
+    });
+    clearTimeout(timer);
+
+    if (!healthResp.ok) {
+      return res.json({
+        connected: false,
+        status: 'error',
+        latencyMs: Date.now() - startedAt,
+        message: `Hermes endpoint returned HTTP ${healthResp.status}.`,
+        capabilities: { chat: false, sessions: false, history: false, memory: false, tools: false, streaming: false },
+      });
+    }
+
+    const data = await healthResp.json().catch(() => ({})) as Record<string, unknown>;
+    const caps = (data.capabilities as Record<string, boolean> | undefined) || {};
+
+    return res.json({
+      connected: true,
+      status: 'connected',
+      latencyMs: Date.now() - startedAt,
+      version: typeof data.version === 'string' ? data.version : undefined,
+      providerInfo: typeof data.provider === 'string' ? data.provider : undefined,
+      message: 'Hermes bridge verified via health check.',
+      capabilities: {
+        chat: Boolean(caps.chat ?? true),
+        sessions: Boolean(caps.sessions),
+        history: Boolean(caps.history),
+        memory: Boolean(caps.memory),
+        tools: Boolean(caps.tools),
+        streaming: Boolean(caps.streaming),
+      },
+    });
+  } catch (err) {
+    clearTimeout(timer);
+    return res.json({
+      connected: false,
+      status: 'offline',
+      latencyMs: Date.now() - startedAt,
+      message: err instanceof Error && err.name === 'AbortError'
+        ? `Hermes bridge timed out after ${Math.round(timeout / 1000)}s.`
+        : `Hermes bridge unreachable (${err instanceof Error ? err.message : 'connection refused'}).`,
+      capabilities: { chat: false, sessions: false, history: false, memory: false, tools: false, streaming: false },
+    });
+  }
+});
+
+app.post('/api/hermes/delegate', async (req, res) => {
+  const { baseUrl, prompt, sessionId, timeoutMs } = req.body as {
+    baseUrl?: string;
+    prompt?: string;
+    sessionId?: string;
+    timeoutMs?: number;
+  };
+  const targetUrl = (baseUrl || process.env.HERMES_BASE_URL || '').trim().replace(/\/+$/, '');
+  if (!targetUrl) {
+    return res.status(400).json({ error: 'Hermes bridge is not configured.' });
+  }
+  if (!prompt || !prompt.trim()) {
+    return res.status(400).json({ error: 'Prompt is required for Hermes delegation.' });
+  }
+
+  const controller = new AbortController();
+  const timeout = clampTimeout(timeoutMs ?? 30000);
+  const timer = setTimeout(() => controller.abort(), timeout);
+
+  try {
+    const validated = validateEndpointUrl(targetUrl, true);
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+    if (process.env.HERMES_API_KEY) {
+      headers.Authorization = `Bearer ${process.env.HERMES_API_KEY}`;
+    }
+
+    const resp = await fetch(`${validated.origin}${validated.pathname.replace(/\/+$/, '')}/api/agent`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ prompt: prompt.trim(), sessionId }),
+      signal: controller.signal,
+    });
+    clearTimeout(timer);
+
+    if (!resp.ok) {
+      const errText = await resp.text().catch(() => '');
+      return res.status(502).json({
+        error: `Hermes returned HTTP ${resp.status}: ${errText.slice(0, 200) || resp.statusText}`,
+      });
+    }
+
+    const json = await resp.json().catch(() => ({})) as Record<string, unknown>;
+    return res.json({
+      ok: true,
+      reply: String(json.reply || json.output || json.text || 'Hermes completed the request.'),
+      toolActivity: Array.isArray(json.toolActivity) ? json.toolActivity : [],
+      sessionId: typeof json.sessionId === 'string' ? json.sessionId : sessionId,
+    });
+  } catch (err) {
+    clearTimeout(timer);
+    return res.status(502).json({
+      error: err instanceof Error && err.name === 'AbortError'
+        ? `Hermes request timed out after ${Math.round(timeout / 1000)}s.`
+        : `Hermes delegation failed: ${err instanceof Error ? err.message : 'unreachable'}`,
+    });
+  }
+});
+
+// --- Vite Dev / Production Static Serving ---
+async function startServer() {
+  if (process.env.NODE_ENV !== 'production') {
+    const { createServer: createViteServer } = await import('vite');
+    const vite = await createViteServer({
+      server: { middlewareMode: true },
+      appType: 'spa',
+    });
+    app.use(vite.middlewares);
+  } else {
+    const distPath = path.resolve(__dirname, 'dist');
+    app.use(express.static(distPath));
+    app.get('*', (_req, res) => {
+      res.sendFile(path.join(distPath, 'index.html'));
+    });
+  }
+
+  app.listen(PORT, '0.0.0.0', () => {
+    console.log(`KYROS Command Center listening on http://localhost:${PORT}`);
+  });
+}
+
+startServer();

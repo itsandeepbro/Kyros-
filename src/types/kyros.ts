@@ -1,0 +1,381 @@
+export type PrimaryNavTab =
+  | 'home'
+  | 'chat'
+  | 'study'
+  | 'terminal'
+  | 'files'
+  | 'more';
+
+export type MoreSubView =
+  | 'hub'
+  | 'launcher'
+  | 'skills'
+  | 'memory'
+  | 'automations'
+  | 'history'
+  | 'monitor'
+  | 'settings';
+
+export type StudySubTab =
+  | 'overview'
+  | 'planner'
+  | 'syllabus'
+  | 'revision'
+  | 'mistakes'
+  | 'analytics'
+  | 'focus'
+  | 'exams'
+  | 'coach';
+
+export type KyrosCoreState =
+  | 'idle'
+  | 'listening'
+  | 'thinking'
+  | 'executing'
+  | 'approval'
+  | 'error';
+
+export type AIProviderId = 'gemini' | 'ollama' | 'openai';
+
+export type CommandRouteType = 'DIRECT' | 'AI' | 'HERMES' | 'APPROVAL_REQUIRED';
+
+export type RiskLevel = 'T0' | 'T1' | 'T2' | 'T3';
+
+export interface ActiveOperation {
+  id: string;
+  label: string;
+  kind: 'chat' | 'command' | 'hermes' | 'focus' | 'test';
+  startedAt: number;
+  cancellable: boolean;
+}
+
+export interface ApprovalRequest {
+  id: string;
+  title: string;
+  action: string;
+  target: string;
+  expectedEffect: string;
+  riskLevel: RiskLevel;
+  createdAt: number;
+  status: 'pending' | 'approved' | 'denied';
+  payload?: Record<string, unknown>;
+}
+
+export interface TaskHistoryEntry {
+  id: string;
+  category: 'chat' | 'direct' | 'hermes' | 'file' | 'study' | 'system' | 'error';
+  title: string;
+  detail: string;
+  riskLevel: RiskLevel;
+  status: 'success' | 'error' | 'cancelled' | 'denied' | 'pending';
+  timestamp: number;
+  durationMs: number;
+}
+
+export interface ChatMessage {
+  id: string;
+  role: 'user' | 'assistant' | 'system';
+  content: string;
+  timestamp: number;
+  provider?: AIProviderId | 'hermes' | 'direct';
+  model?: string;
+  error?: string;
+  streaming?: boolean;
+}
+
+export interface Conversation {
+  id: string;
+  title: string;
+  createdAt: number;
+  updatedAt: number;
+  provider: AIProviderId;
+  messages: ChatMessage[];
+}
+
+// --- Study Manager Types ---
+export interface StudyStageProgress {
+  C: boolean; // Concept
+  N: boolean; // NCERT
+  Q: boolean; // Questions
+  T: boolean; // Test
+  R: boolean; // Revision
+}
+
+export type DifficultyLevel = 'Easy' | 'Medium' | 'Hard';
+export type PriorityLevel = 'Low' | 'Medium' | 'High';
+
+export interface TopicItem {
+  id: string;
+  title: string;
+  completed: boolean;
+}
+
+export interface Chapter {
+  id: string;
+  subjectId: string;
+  title: string;
+  topics: TopicItem[];
+  stages: StudyStageProgress;
+  difficulty: DifficultyLevel;
+  confidence: number; // 1-5
+  priority: PriorityLevel;
+  notes: string;
+  lastRevisedAt?: number;
+  nextRevisionDue?: string; // YYYY-MM-DD
+  revisionCount: number;
+}
+
+export interface Subject {
+  id: string;
+  name: string;
+  color: 'cyan' | 'emerald' | 'amber' | 'violet' | 'rose' | 'sky';
+  icon: string;
+  targetHoursPerWeek: number;
+}
+
+export type StudyTaskCategory =
+  | 'Concept learning'
+  | 'NCERT reading'
+  | 'Question practice'
+  | 'PYQs'
+  | 'Mock tests'
+  | 'Revision'
+  | 'Mistake correction'
+  | 'School homework';
+
+export interface StudyTask {
+  id: string;
+  title: string;
+  subjectId: string;
+  chapterId?: string;
+  category: StudyTaskCategory;
+  date: string; // YYYY-MM-DD
+  estimatedMinutes: number;
+  actualMinutes: number;
+  priority: PriorityLevel;
+  status: 'pending' | 'in_progress' | 'completed';
+  reminderTime?: string;
+  notes?: string;
+  createdBy: 'user' | 'kyros';
+}
+
+export type MistakeType =
+  | 'Conceptual mistake'
+  | 'Calculation mistake'
+  | 'Sign error'
+  | 'Formula forgotten'
+  | 'Misreading question'
+  | 'Time management'
+  | 'Presentation error';
+
+export interface MistakeEntry {
+  id: string;
+  questionTopic: string;
+  subjectId: string;
+  chapterId?: string;
+  mistakeType: MistakeType;
+  correctMethod: string;
+  personalNotes: string;
+  date: string; // YYYY-MM-DD
+  retryDate: string; // YYYY-MM-DD
+  retryStatus: 'pending' | 'mastered' | 'needs_review';
+  retryCount: number;
+}
+
+export interface RevisionLogEntry {
+  id: string;
+  chapterId: string;
+  subjectId: string;
+  completedAt: number;
+  confidenceAfter: number;
+  questionsSolved: number;
+  nextDueDate: string;
+}
+
+export interface TestRecord {
+  id: string;
+  title: string;
+  date: string; // YYYY-MM-DD
+  subjectId: string;
+  chapterIds: string[];
+  maxMarks: number;
+  obtainedMarks: number;
+  timeTakenMinutes: number;
+  totalQuestions: number;
+  correctAnswers: number;
+  mistakeNotes: string;
+}
+
+export interface FocusSession {
+  id: string;
+  taskId?: string;
+  taskTitle: string;
+  subjectId?: string;
+  durationMinutes: number;
+  mode: 'focus' | 'break';
+  completedAt: number;
+  completed: boolean;
+}
+
+export interface ExamItem {
+  id: string;
+  name: string;
+  date: string; // YYYY-MM-DD
+  subjectIds: string[];
+  notes: string;
+}
+
+export interface StudyProfile {
+  studentName: string;
+  className: string;
+  board: string;
+  academicYear: string;
+  dailyTargetMinutes: number;
+  revisionIntervalsDays: number[];
+  aiCoachPermission: boolean;
+}
+
+export interface StudyState {
+  profile: StudyProfile;
+  subjects: Subject[];
+  chapters: Chapter[];
+  tasks: StudyTask[];
+  mistakes: MistakeEntry[];
+  revisionHistory: RevisionLogEntry[];
+  tests: TestRecord[];
+  focusSessions: FocusSession[];
+  exams: ExamItem[];
+}
+
+// --- Files Workspace Types ---
+export interface WorkspaceFile {
+  id: string;
+  name: string;
+  folder: string;
+  category: 'Documents' | 'Images' | 'Notes' | 'Others';
+  mimeType: string;
+  sizeBytes: number;
+  content: string; // text or data URL for small previews
+  createdAt: number;
+  updatedAt: number;
+  trashedAt?: number;
+  source: 'browser-workspace';
+}
+
+// --- Memory System Types ---
+export type MemoryCategory =
+  | 'User preference'
+  | 'Project context'
+  | 'Study preference'
+  | 'Conversation summary'
+  | 'Saved fact';
+
+export interface MemoryItem {
+  id: string;
+  category: MemoryCategory;
+  title: string;
+  content: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
+// --- Automations & Shortcuts ---
+export interface KyrosShortcut {
+  id: string;
+  name: string;
+  description: string;
+  command: string;
+  category: 'Briefing' | 'Study' | 'System' | 'Workspace';
+  riskLevel: RiskLevel;
+  lastRunAt?: number;
+}
+
+// --- Provider & Hermes Configuration ---
+export interface ProviderSettings {
+  activeProvider: AIProviderId;
+  geminiModel: string;
+  ollamaBaseUrl: string;
+  ollamaModel: string;
+  ollamaApiMode: 'native' | 'openai-compatible';
+  openaiBaseUrl: string;
+  openaiModel: string;
+  streaming: boolean;
+  timeoutSeconds: number;
+}
+
+export interface HermesSettings {
+  baseUrl: string;
+  enabled: boolean;
+  timeoutSeconds: number;
+}
+
+export interface HermesStatus {
+  connected: boolean;
+  status: 'unconfigured' | 'connected' | 'offline' | 'error' | 'checking';
+  latencyMs: number;
+  version?: string;
+  providerInfo?: string;
+  message: string;
+  capabilities: {
+    chat: boolean;
+    sessions: boolean;
+    history: boolean;
+    memory: boolean;
+    tools: boolean;
+    streaming: boolean;
+  };
+}
+
+export interface VoiceSettings {
+  ttsEnabled: boolean;
+  language: 'en-IN' | 'en-US' | 'hi-IN';
+  speechRate: number;
+}
+
+export interface AppSettings {
+  theme: 'cosmic' | 'midnight';
+  reducedMotion: boolean;
+  memoryEnabled: boolean;
+  notificationsEnabled: boolean;
+  showRightActivityPanel: boolean;
+  providers: ProviderSettings;
+  hermes: HermesSettings;
+  voice: VoiceSettings;
+}
+
+export interface SystemMetricsSnapshot {
+  source: string;
+  timestamp: number;
+  cpu: {
+    usagePercent: number;
+    cores: number;
+    model: string;
+    loadAvg: number[];
+  };
+  ram: {
+    usagePercent: number;
+    usedBytes: number;
+    totalBytes: number;
+    freeBytes: number;
+  };
+  process: {
+    uptimeSeconds: number;
+    rssBytes: number;
+    heapUsedBytes: number;
+    nodeVersion: string;
+    platform: string;
+    arch: string;
+  };
+}
+
+export interface KyrosBackupPayload {
+  schemaVersion: number;
+  exportedAt: string;
+  study: StudyState;
+  conversations: Conversation[];
+  files: WorkspaceFile[];
+  memories: MemoryItem[];
+  shortcuts: KyrosShortcut[];
+  history: TaskHistoryEntry[];
+  settings: AppSettings;
+}

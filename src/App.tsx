@@ -1,0 +1,1974 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  Activity,
+  BookOpen,
+  CheckCircle2,
+  FolderOpen,
+  Home,
+  MessageSquare,
+  Mic,
+  MoreHorizontal,
+  Settings,
+  Terminal,
+  X,
+} from 'lucide-react';
+import { GlobalCommandBar } from './components/GlobalCommandBar';
+import { KyrosCoreOrb, getCoreStateLabel } from './components/KyrosCoreOrb';
+import { VoiceOverlay } from './components/VoiceOverlay';
+import { ApprovalModal } from './components/ApprovalModal';
+import { HomeView } from './views/HomeView';
+import { ChatView } from './views/ChatView';
+import { StudyManagerView } from './views/StudyManagerView';
+import { TerminalActivityView } from './views/TerminalActivityView';
+import { FilesView } from './views/FilesView';
+import {
+  AppLauncherView,
+  AutomationsView,
+  MemoryView,
+  MoreHubPanel,
+  SkillsView,
+  SystemMonitorView,
+} from './views/MoreHubViews';
+import { SettingsView } from './views/SettingsView';
+import type { FocusTimerState } from './views/study/StudyFocusAndCoach';
+import { ALLOWLISTED_WEB_APPS, routeCommand, type ParsedCommand } from './core/commandRouter';
+import {
+  delegateToHermes,
+  discoverHermesBridge,
+  fetchProviderEnvStatus,
+  fetchSystemMetrics,
+  streamAIChat,
+  type ProviderEnvStatus,
+} from './core/aiClient';
+import {
+  formatBytes,
+  readBrowserTelemetry,
+  type BrowserTelemetrySnapshot,
+} from './core/deviceCapabilities';
+import {
+  createInitialSeedState,
+  loadPersistedState,
+  parseBackup,
+  savePersistedState,
+  serializeBackup,
+  type PersistedAppState,
+} from './core/persistence';
+import {
+  addDaysIso,
+  buildStudyCoachContext,
+  calculateOverallSyllabusProgress,
+  computeNextRevisionDate,
+  getDueRevisions,
+  getNextRecommendedTask,
+  getTodayIso,
+  getTodayStudySummary,
+  getUpcomingExams,
+} from './core/studyLogic';
+import type {
+  ActiveOperation,
+  AIProviderId,
+  ApprovalRequest,
+  HermesStatus,
+  KyrosCoreState,
+  MoreSubView,
+  PrimaryNavTab,
+  RiskLevel,
+  StudySubTab,
+  SystemMetricsSnapshot,
+  TaskHistoryEntry,
+  WorkspaceFile,
+} from './types/kyros';
+
+function uid(prefix: string): string {
+  return `${prefix}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
+}
+
+const PRIMARY_NAV: Array<{
+  id: PrimaryNavTab;
+  label: string;
+  shortLabel: string;
+  icon: React.ComponentType<{ className?: string }>;
+}> = [
+  { id: 'home', label: 'Home', shortLabel: 'Home', icon: Home },
+  { id: 'chat', label: 'AI Chat', shortLabel: 'Chat', icon: MessageSquare },
+  { id: 'study', label: 'Study Manager', shortLabel: 'Study', icon: BookOpen },
+  { id: 'terminal', label: 'Terminal / Activity', shortLabel: 'Activity', icon: Terminal },
+  { id: 'files', label: 'Files', shortLabel: 'Files', icon: FolderOpen },
+  { id: 'more', label: 'More', shortLabel: 'More', icon: MoreHorizontal },
+];
+
+export default function App() {
+  const [state, setState] = useState<PersistedAppState>(() => createInitialSeedState());
+  const [hydrated, setHydrated] = useState(false);
+
+  const [activeTab, setActiveTab] = useState<PrimaryNavTab>('home');
+  const [studyTab, setStudyTab] = useState<StudySubTab>('overview');
+  const [moreSubView, setMoreSubView] = useState<MoreSubView>('hub');
+  const [activeConversationId, setActiveConversationId] = useState<string>('conv-welcome');
+
+  const [coreState, setCoreState] = useState<KyrosCoreState>('idle');
+  const [voiceOpen, setVoiceOpen] = useState(false);
+  const [includeStudyContext, setIncludeStudyContext] = useState(true);
+
+  const [envStatus, setEnvStatus] = useState<ProviderEnvStatus | null>(null);
+  const [hostMetrics, setHostMetrics] = useState<SystemMetricsSnapshot | null>(null);
+  const [metricsHistory, setMetricsHistory] = useState<Array<{ cpu: number; ram: number; ts: number }>>([]);
+  const [browserTelemetry, setBrowserTelemetry] = useState<BrowserTelemetrySnapshot | null>(null);
+  const [hermesStatus, setHermesStatus] = useState<HermesStatus>({
+    connected: false,
+    status: 'unconfigured',
+    latencyMs: 0,
+    message: 'Hermes bridge URL is not configured. KYROS operates independently.',
+    capabilities: { chat: false, sessions: false, history: false, memory: false, tools: false, streaming: false },
+  });
+
+  const [activeOps, setActiveOps] = useState<ActiveOperation[]>([]);
+  const [pendingApprovals, setPendingApprovals] = useState<ApprovalRequest[]>([]);
+  const [activeApprovalModal, setActiveApprovalModal] = useState<ApprovalRequest | null>(null);
+  const [bannerNotice, setBannerNotice] = useState<{ title: string; body: string; tone: 'cyan' | 'amber' | 'rose' } | null>(null);
+  const [consoleOutputs, setConsoleOutputs] = useState<
+    Array<{ id: string; command: string; output: string; route: string; timestamp: number }>
+  >([]);
+
+  // Focus Room live timer state
+  const [focusTimer, setFocusTimer] = useState<FocusTimerState>({
+    running: false,
+    mode: 'focus',
+    totalSeconds: 25 * 60,
+    remainingSeconds: 25 * 60,
+    selectedTaskId: 'task-1',
+  });
+
+  const chatAbortRef = useRef<AbortController | null>(null);
+  const isGeneratingRef = useRef(false);
+
+  // --- Hydrate from local-first IndexedDB / localStorage ---
+  useEffect(() => {
+    let mounted = true;
+    loadPersistedState().then((loaded) => {
+      if (!mounted) return;
+      setState(loaded);
+      if (loaded.conversations[0]?.id) {
+        setActiveConversationId(loaded.conversations[0].id);
+      }
+      setHydrated(true);
+    });
+    return () => {
+      mounted = false;
+    };
+  }, []);
+
+  // --- Debounced Persistence Save ---
+  useEffect(() => {
+    if (!hydrated) return;
+    const handle = setTimeout(() => {
+      savePersistedState(state);
+    }, 180);
+    return () => clearTimeout(handle);
+  }, [state, hydrated]);
+
+  // --- Real Telemetry & Provider Env Discovery ---
+  const sampleTelemetry = useCallback(async () => {
+    try {
+      const [metrics, browser] = await Promise.all([
+        fetchSystemMetrics().catch(() => null),
+        readBrowserTelemetry().catch(() => null),
+      ]);
+      if (metrics) {
+        setHostMetrics(metrics);
+        setMetricsHistory((prev) => [
+          ...prev.slice(-23),
+          { cpu: metrics.cpu.usagePercent, ram: metrics.ram.usagePercent, ts: metrics.timestamp },
+        ]);
+      }
+      if (browser) {
+        setBrowserTelemetry(browser);
+      }
+    } catch {
+      // ignore transient poll failures
+    }
+  }, []);
+
+  useEffect(() => {
+    fetchProviderEnvStatus()
+      .then((status) => setEnvStatus(status))
+      .catch(() => null);
+    sampleTelemetry();
+    const interval = setInterval(sampleTelemetry, 12000);
+    return () => clearInterval(interval);
+  }, [sampleTelemetry]);
+
+  // --- Helper: Log Task History ---
+  const logHistory = useCallback(
+    (entry: Omit<TaskHistoryEntry, 'id' | 'timestamp'>) => {
+      setState((prev) => ({
+        ...prev,
+        history: [
+          {
+            ...entry,
+            id: uid('hist'),
+            timestamp: Date.now(),
+          },
+          ...prev.history,
+        ].slice(0, 150),
+      }));
+    },
+    [],
+  );
+
+  // --- Helper: Speak Text via Browser TTS ---
+  const speakText = useCallback(
+    (rawText: string) => {
+      if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
+      try {
+        window.speechSynthesis.cancel();
+        const plain = rawText.replace(/[#`*_\[\]()]/g, ' ').replace(/\s+/g, ' ').trim();
+        if (!plain) return;
+        const utter = new SpeechSynthesisUtterance(plain.slice(0, 500));
+        utter.lang = state.settings.voice.language;
+        utter.rate = state.settings.voice.speechRate;
+        window.speechSynthesis.speak(utter);
+      } catch {
+        // ignore speech synthesis restrictions
+      }
+    },
+    [state.settings.voice.language, state.settings.voice.speechRate],
+  );
+
+  // --- Focus Room Tick Loop ---
+  useEffect(() => {
+    if (!focusTimer.running) return;
+    const id = setInterval(() => {
+      setFocusTimer((prev) => {
+        if (!prev.running) return prev;
+        if (prev.remainingSeconds <= 1) {
+          return { ...prev, running: false, remainingSeconds: 0 };
+        }
+        return { ...prev, remainingSeconds: prev.remainingSeconds - 1 };
+      });
+    }, 1000);
+    return () => clearInterval(id);
+  }, [focusTimer.running]);
+
+  // Keep Focus operation visible in Task Ribbon while running
+  const visibleActiveOps = useMemo(() => {
+    const ops = [...activeOps];
+    if (focusTimer.running) {
+      const m = Math.floor(focusTimer.remainingSeconds / 60);
+      const s = focusTimer.remainingSeconds % 60;
+      ops.unshift({
+        id: 'op-focus-timer',
+        label: `Focus Session (${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')})`,
+        kind: 'focus',
+        startedAt: Date.now(),
+        cancellable: true,
+      });
+    }
+    return ops;
+  }, [activeOps, focusTimer.running, focusTimer.remainingSeconds]);
+
+  // --- Navigation Helper ---
+  const navigateTo = useCallback((tab: PrimaryNavTab, sub?: StudySubTab | MoreSubView) => {
+    setActiveTab(tab);
+    if (tab === 'study' && sub) {
+      setStudyTab(sub as StudySubTab);
+    } else if (tab === 'more') {
+      setMoreSubView((sub as MoreSubView) || 'hub');
+    }
+  }, []);
+
+  // --- Build System Instruction with Real Study & Memory Context ---
+  const buildSystemInstruction = useCallback(() => {
+    const parts: string[] = [
+      'You are KYROS, a calm, confident, concise personal AI operating assistant inspired by JARVIS.',
+      'Be intelligent, precise, and direct. Avoid excessive emojis, fake enthusiasm, or verbose filler.',
+      'NEVER claim an action succeeded unless verified. NEVER invent live system stats, test results, or syllabus completion.',
+    ];
+
+    if (state.settings.memoryEnabled && state.memories.length > 0) {
+      parts.push(
+        'USER MEMORY CONTEXT:\n' +
+          state.memories.slice(0, 10).map((m) => `- [${m.category}] ${m.title}: ${m.content}`).join('\n'),
+      );
+    }
+
+    if (includeStudyContext) {
+      parts.push(buildStudyCoachContext(state.study, getTodayIso()));
+    }
+
+    return parts.join('\n\n');
+  }, [state.settings.memoryEnabled, state.memories, includeStudyContext, state.study]);
+
+  // --- AI Chat Streaming Execution ---
+  const sendChatMessage = useCallback(
+    async (userText: string, forceConversationId?: string) => {
+      if (!userText.trim() || isGeneratingRef.current) return;
+      isGeneratingRef.current = true;
+      const startedAt = Date.now();
+      const targetConvId = forceConversationId || activeConversationId || state.conversations[0]?.id;
+      const userMsgId = uid('msg-u');
+      const assistantMsgId = uid('msg-a');
+      const provider = state.settings.providers.activeProvider;
+      const opId = uid('op-chat');
+
+      const existingConv = state.conversations.find((c) => c.id === targetConvId);
+      const priorMessages = (existingConv?.messages || [])
+        .filter((m) => (m.role === 'user' || m.role === 'assistant') && !m.error && m.content.trim())
+        .slice(-12)
+        .map((m) => ({ role: m.role as 'user' | 'assistant', content: m.content }));
+
+      setState((prev) => ({
+        ...prev,
+        conversations: prev.conversations.map((c) => {
+          if (c.id !== targetConvId) return c;
+          const nextTitle =
+            c.messages.length <= 1 ? userText.slice(0, 38) + (userText.length > 38 ? '…' : '') : c.title;
+          return {
+            ...c,
+            title: nextTitle,
+            updatedAt: Date.now(),
+            provider,
+            messages: [
+              ...c.messages,
+              { id: userMsgId, role: 'user', content: userText, timestamp: Date.now() },
+              {
+                id: assistantMsgId,
+                role: 'assistant',
+                content: '',
+                timestamp: Date.now(),
+                provider,
+                streaming: true,
+              },
+            ],
+          };
+        }),
+      }));
+
+      const controller = new AbortController();
+      chatAbortRef.current = controller;
+      setCoreState('thinking');
+      setActiveOps((prev) => [
+        ...prev,
+        { id: opId, label: `AI Chat (${provider})`, kind: 'chat', startedAt, cancellable: true },
+      ]);
+
+      try {
+        const result = await streamAIChat({
+          provider,
+          settings: state.settings.providers,
+          systemInstruction: buildSystemInstruction(),
+          messages: [...priorMessages, { role: 'user', content: userText }],
+          signal: controller.signal,
+          onDelta: (chunk) => {
+            setState((prev) => ({
+              ...prev,
+              conversations: prev.conversations.map((c) => {
+                if (c.id !== targetConvId) return c;
+                return {
+                  ...c,
+                  messages: c.messages.map((m) =>
+                    m.id === assistantMsgId ? { ...m, content: m.content + chunk } : m,
+                  ),
+                };
+              }),
+            }));
+          },
+        });
+
+        setState((prev) => ({
+          ...prev,
+          conversations: prev.conversations.map((c) => {
+            if (c.id !== targetConvId) return c;
+            return {
+              ...c,
+              updatedAt: Date.now(),
+              messages: c.messages.map((m) =>
+                m.id === assistantMsgId
+                  ? { ...m, content: result.text || m.content, model: result.model, streaming: false }
+                  : m,
+              ),
+            };
+          }),
+        }));
+
+        if (state.settings.voice.ttsEnabled && result.text) {
+          speakText(result.text);
+        }
+
+        logHistory({
+          category: 'chat',
+          title: `AI Chat (${provider}/${result.model})`,
+          detail: userText.slice(0, 90),
+          riskLevel: 'T0',
+          status: 'success',
+          durationMs: Date.now() - startedAt,
+        });
+        setCoreState('idle');
+      } catch (err) {
+        const isAbort = err instanceof Error && err.name === 'AbortError';
+        const message = isAbort
+          ? 'Generation cancelled by user.'
+          : err instanceof Error
+            ? err.message
+            : 'AI request failed.';
+
+        setState((prev) => ({
+          ...prev,
+          conversations: prev.conversations.map((c) => {
+            if (c.id !== targetConvId) return c;
+            return {
+              ...c,
+              messages: c.messages.map((m) =>
+                m.id === assistantMsgId
+                  ? {
+                      ...m,
+                      streaming: false,
+                      error: isAbort ? undefined : message,
+                      content: isAbort ? m.content || 'Generation stopped.' : m.content,
+                    }
+                  : m,
+              ),
+            };
+          }),
+        }));
+
+        logHistory({
+          category: isAbort ? 'chat' : 'error',
+          title: isAbort ? 'AI generation cancelled' : `AI error (${provider})`,
+          detail: message,
+          riskLevel: 'T0',
+          status: isAbort ? 'cancelled' : 'error',
+          durationMs: Date.now() - startedAt,
+        });
+        setCoreState(isAbort ? 'idle' : 'error');
+        if (!isAbort) {
+          setTimeout(() => setCoreState('idle'), 3500);
+        }
+      } finally {
+        isGeneratingRef.current = false;
+        chatAbortRef.current = null;
+        setActiveOps((prev) => prev.filter((o) => o.id !== opId));
+      }
+    },
+    [
+      activeConversationId,
+      state.conversations,
+      state.settings.providers,
+      state.settings.voice.ttsEnabled,
+      buildSystemInstruction,
+      logHistory,
+      speakText,
+    ],
+  );
+
+  const stopGeneration = useCallback(() => {
+    chatAbortRef.current?.abort();
+  }, []);
+
+  // --- Hermes Discovery ---
+  const handleDiscoverHermes = useCallback(async () => {
+    const startedAt = Date.now();
+    setCoreState('executing');
+    setHermesStatus((prev) => ({ ...prev, status: 'checking' }));
+    const res = await discoverHermesBridge(state.settings.hermes.baseUrl, state.settings.hermes.timeoutSeconds);
+    setHermesStatus(res);
+    setCoreState(res.connected ? 'idle' : 'idle');
+    logHistory({
+      category: 'hermes',
+      title: res.connected ? 'Hermes bridge connected' : `Hermes check: ${res.status}`,
+      detail: res.message,
+      riskLevel: 'T0',
+      status: res.connected ? 'success' : 'error',
+      durationMs: Date.now() - startedAt,
+    });
+    return res;
+  }, [state.settings.hermes.baseUrl, state.settings.hermes.timeoutSeconds, logHistory]);
+
+  // --- T2 / T3 Approval Queue Helper ---
+  const enqueueApproval = useCallback(
+    (req: Omit<ApprovalRequest, 'id' | 'createdAt' | 'status'>) => {
+      const full: ApprovalRequest = {
+        ...req,
+        id: uid('appr'),
+        createdAt: Date.now(),
+        status: 'pending',
+      };
+      setCoreState(req.riskLevel === 'T3' ? 'error' : 'approval');
+      if (req.riskLevel !== 'T3') {
+        setPendingApprovals((prev) => [full, ...prev]);
+      }
+      setActiveApprovalModal(full);
+    },
+    [],
+  );
+
+  const handleApproveRequest = useCallback(
+    (id: string) => {
+      const target =
+        pendingApprovals.find((r) => r.id === id) ||
+        (activeApprovalModal?.id === id ? activeApprovalModal : null);
+      if (!target || target.riskLevel === 'T3') return;
+
+      const startedAt = Date.now();
+      setPendingApprovals((prev) => prev.filter((r) => r.id !== id));
+      setActiveApprovalModal(null);
+      setCoreState('idle');
+
+      if (target.action === 'Clear Task History') {
+        setState((prev) => ({ ...prev, history: [] }));
+        setBannerNotice({
+          title: 'Task history cleared',
+          body: 'Approved T2 operation completed successfully.',
+          tone: 'cyan',
+        });
+      } else if (target.action === 'Permanent File Deletion' && typeof target.payload?.fileId === 'string') {
+        const fileId = target.payload.fileId;
+        setState((prev) => ({ ...prev, files: prev.files.filter((f) => f.id !== fileId) }));
+        logHistory({
+          category: 'file',
+          title: `Permanently deleted ${target.target}`,
+          detail: 'Approved T2 file deletion executed.',
+          riskLevel: 'T2',
+          status: 'success',
+          durationMs: Date.now() - startedAt,
+        });
+        setBannerNotice({
+          title: 'File deleted',
+          body: `${target.target} was permanently removed.`,
+          tone: 'cyan',
+        });
+      } else if (target.action === 'Reset Local Workspace') {
+        const fresh = createInitialSeedState();
+        setState(fresh);
+        setActiveConversationId(fresh.conversations[0].id);
+        setBannerNotice({
+          title: 'Workspace reset complete',
+          body: 'Local study data and settings restored to initial state.',
+          tone: 'cyan',
+        });
+      }
+    },
+    [pendingApprovals, activeApprovalModal, logHistory],
+  );
+
+  const handleDenyRequest = useCallback(
+    (id: string) => {
+      const target =
+        pendingApprovals.find((r) => r.id === id) ||
+        (activeApprovalModal?.id === id ? activeApprovalModal : null);
+      setPendingApprovals((prev) => prev.filter((r) => r.id !== id));
+      setActiveApprovalModal(null);
+      setCoreState('idle');
+      if (target) {
+        logHistory({
+          category: 'system',
+          title: target.riskLevel === 'T3' ? `Blocked T3: ${target.title}` : `Denied T2: ${target.title}`,
+          detail: target.expectedEffect,
+          riskLevel: target.riskLevel,
+          status: 'denied',
+          durationMs: 1,
+        });
+      }
+    },
+    [pendingApprovals, activeApprovalModal, logHistory],
+  );
+
+  // --- Start Focus Session Helper ---
+  const startFocusForTask = useCallback(
+    (taskId?: string) => {
+      const todayIso = getTodayIso();
+      const targetTask = taskId
+        ? state.study.tasks.find((t) => t.id === taskId)
+        : getNextRecommendedTask(state.study, todayIso);
+      const mins = targetTask?.estimatedMinutes ? Math.min(90, Math.max(15, targetTask.estimatedMinutes)) : 25;
+      setFocusTimer({
+        running: true,
+        mode: 'focus',
+        totalSeconds: mins * 60,
+        remainingSeconds: mins * 60,
+        selectedTaskId: targetTask?.id || '',
+      });
+      setActiveTab('study');
+      setStudyTab('focus');
+      logHistory({
+        category: 'study',
+        title: `Started Focus Session${targetTask ? `: ${targetTask.title}` : ''}`,
+        detail: `${mins} min focus timer active.`,
+        riskLevel: 'T1',
+        status: 'success',
+        durationMs: 5,
+      });
+    },
+    [state.study, logHistory],
+  );
+
+  // --- Global Deterministic Command Router Execution ---
+  const executeParsedCommand = useCallback(
+    async (parsed: ParsedCommand) => {
+      const startedAt = Date.now();
+      const appendConsole = (output: string) => {
+        setConsoleOutputs((prev) => [
+          {
+            id: uid('cmd'),
+            command: parsed.raw,
+            output,
+            route: `${parsed.route} · ${parsed.riskLevel}`,
+            timestamp: Date.now(),
+          },
+          ...prev.slice(0, 29),
+        ]);
+      };
+
+      // T3 / T2 Gates
+      if (parsed.route === 'APPROVAL_REQUIRED') {
+        if (parsed.riskLevel === 'T3') {
+          const msg = 'Access denied. Privileged shell or unrestricted device commands are blocked by KYROS safety policy (T3).';
+          appendConsole(msg);
+          enqueueApproval({
+            title: parsed.label,
+            action: 'Blocked Privileged Operation',
+            target: parsed.raw,
+            expectedEffect: msg,
+            riskLevel: 'T3',
+          });
+          return;
+        }
+        if (parsed.intent === 'clear_history') {
+          enqueueApproval({
+            title: 'Clear Task History',
+            action: 'Clear Task History',
+            target: 'Local KYROS Task History Log',
+            expectedEffect: parsed.expectedEffect || 'Permanently clears recorded history items.',
+            riskLevel: 'T2',
+          });
+          appendConsole('Queued for explicit T2 approval.');
+          return;
+        }
+      }
+
+      // HERMES Delegation
+      if (parsed.route === 'HERMES') {
+        if (!state.settings.hermes.baseUrl) {
+          const msg = 'Hermes bridge is not configured. Configure a bridge URL in Settings > Hermes Integration.';
+          appendConsole(msg);
+          setBannerNotice({ title: 'Hermes Offline', body: msg, tone: 'amber' });
+          logHistory({
+            category: 'hermes',
+            title: 'Hermes delegation unavailable',
+            detail: msg,
+            riskLevel: 'T1',
+            status: 'error',
+            durationMs: Date.now() - startedAt,
+          });
+          return;
+        }
+
+        const opId = uid('op-hermes');
+        setCoreState('executing');
+        setActiveOps((prev) => [
+          ...prev,
+          { id: opId, label: 'Hermes Agent Delegation', kind: 'hermes', startedAt, cancellable: false },
+        ]);
+        try {
+          const resp = await delegateToHermes(
+            state.settings.hermes.baseUrl,
+            parsed.target || parsed.raw,
+            state.settings.hermes.timeoutSeconds,
+          );
+          const reply = resp.reply || 'Hermes completed the request.';
+          appendConsole(reply);
+          setBannerNotice({ title: 'Hermes Response', body: reply.slice(0, 180), tone: 'cyan' });
+          logHistory({
+            category: 'hermes',
+            title: 'Hermes delegation succeeded',
+            detail: reply.slice(0, 120),
+            riskLevel: 'T1',
+            status: 'success',
+            durationMs: Date.now() - startedAt,
+          });
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : 'Hermes delegation failed.';
+          appendConsole(msg);
+          setBannerNotice({ title: 'Hermes Error', body: msg, tone: 'rose' });
+          logHistory({
+            category: 'hermes',
+            title: 'Hermes delegation failed',
+            detail: msg,
+            riskLevel: 'T1',
+            status: 'error',
+            durationMs: Date.now() - startedAt,
+          });
+        } finally {
+          setActiveOps((prev) => prev.filter((o) => o.id !== opId));
+          setCoreState('idle');
+        }
+        return;
+      }
+
+      // AI Command Path
+      if (parsed.route === 'AI') {
+        setActiveTab('chat');
+        appendConsole(`Routed to AI Assistant (${state.settings.providers.activeProvider}).`);
+        await sendChatMessage(parsed.raw);
+        return;
+      }
+
+      // DIRECT Deterministic Execution (Zero LLM latency!)
+      setCoreState('executing');
+      const todayIso = getTodayIso();
+
+      switch (parsed.intent) {
+        case 'show_tasks': {
+          const summary = getTodayStudySummary(state.study, todayIso);
+          navigateTo('study', 'planner');
+          const msg = `Opened Study Planner. ${summary.pendingCount} pending and ${summary.completedCount} completed tasks for today.`;
+          appendConsole(msg);
+          setBannerNotice({ title: 'Today’s Tasks', body: msg, tone: 'cyan' });
+          break;
+        }
+        case 'start_study': {
+          const hint = (parsed.target || '').toLowerCase();
+          const matchedTask = hint
+            ? state.study.tasks.find(
+                (t) =>
+                  t.status !== 'completed' &&
+                  (t.title.toLowerCase().includes(hint) ||
+                    state.study.subjects
+                      .find((s) => s.id === t.subjectId)
+                      ?.name.toLowerCase()
+                      .includes(hint)),
+              )
+            : undefined;
+          startFocusForTask(matchedTask?.id);
+          const msg = matchedTask
+            ? `Focus session started for "${matchedTask.title}".`
+            : 'Focus Room launched. Study timer is now active.';
+          appendConsole(msg);
+          setBannerNotice({ title: 'Study Session Active', body: msg, tone: 'cyan' });
+          break;
+        }
+        case 'next_study': {
+          const next = getNextRecommendedTask(state.study, todayIso);
+          const dueRevs = getDueRevisions(state.study.chapters, todayIso);
+          const msg = next
+            ? `Recommended next task: "${next.title}" (${next.category}, ${next.estimatedMinutes} min, ${next.priority} priority).`
+            : dueRevs[0]
+              ? `All tasks done. Next revision due: "${dueRevs[0].title}" (Confidence ${dueRevs[0].confidence}/5).`
+              : 'All scheduled tasks and revisions are complete for today.';
+          appendConsole(msg);
+          setBannerNotice({ title: 'Next Study Recommendation', body: msg, tone: 'cyan' });
+          if (state.settings.voice.ttsEnabled) speakText(msg);
+          break;
+        }
+        case 'morning_briefing':
+        case 'daily_study_summary': {
+          const todaySum = getTodayStudySummary(state.study, todayIso);
+          const syllabus = calculateOverallSyllabusProgress(state.study.chapters);
+          const dueRevs = getDueRevisions(state.study.chapters, todayIso);
+          const nextExam = getUpcomingExams(state.study.exams, todayIso)[0];
+          const msg = [
+            `Syllabus completion: ${syllabus.percentage}% (${syllabus.completedChapters}/${syllabus.totalChapters} chapters).`,
+            `Today: ${todaySum.completedCount} completed, ${todaySum.pendingCount} pending (${todaySum.doneMinutes}/${todaySum.targetMinutes} min).`,
+            `Revisions due: ${dueRevs.length}.`,
+            nextExam ? `Next exam: ${nextExam.name} in ${nextExam.daysRemaining} days.` : 'No upcoming exams scheduled.',
+          ].join(' ');
+          appendConsole(msg);
+          setBannerNotice({ title: 'KYROS Live Briefing', body: msg, tone: 'cyan' });
+          if (state.settings.voice.ttsEnabled) speakText(msg);
+          break;
+        }
+        case 'check_storage': {
+          const telemetry = await readBrowserTelemetry();
+          setBrowserTelemetry(telemetry);
+          const activeFiles = state.files.filter((f) => !f.trashedAt);
+          const fileBytes = activeFiles.reduce((s, f) => s + f.sizeBytes, 0);
+          const msg =
+            telemetry.storageUsedBytes !== null
+              ? `Browser storage: ${formatBytes(telemetry.storageUsedBytes)} used of ${formatBytes(
+                  telemetry.storageQuotaBytes,
+                )} (${telemetry.storagePercent}%). Workspace holds ${activeFiles.length} files (${formatBytes(
+                  fileBytes,
+                )}). Device storage requires an external Android bridge.`
+              : `Workspace holds ${activeFiles.length} local files (${formatBytes(fileBytes)}).`;
+          appendConsole(msg);
+          setBannerNotice({ title: 'Storage Report', body: msg, tone: 'cyan' });
+          break;
+        }
+        case 'connect_hermes': {
+          const res = await handleDiscoverHermes();
+          appendConsole(res.message);
+          setBannerNotice({
+            title: res.connected ? 'Hermes Connected' : 'Hermes Unreachable',
+            body: res.message,
+            tone: res.connected ? 'cyan' : 'amber',
+          });
+          break;
+        }
+        case 'system_status': {
+          await sampleTelemetry();
+          navigateTo('more', 'monitor');
+          appendConsole('Opened live System Monitor with real host OS telemetry.');
+          break;
+        }
+        case 'open_app': {
+          const app = ALLOWLISTED_WEB_APPS.find((a) => a.id === parsed.target);
+          if (app) {
+            navigateTo('more', 'launcher');
+            const msg = `${app.name} is verified in the allowlisted App Launcher (${app.url}). Click the verified link to open safely.`;
+            appendConsole(msg);
+            setBannerNotice({ title: `Ready to open ${app.name}`, body: msg, tone: 'cyan' });
+          }
+          break;
+        }
+        case 'navigate': {
+          const tgt = parsed.target || 'home';
+          if (tgt.includes(':')) {
+            const [main, sub] = tgt.split(':');
+            navigateTo(main as PrimaryNavTab, sub as StudySubTab | MoreSubView);
+          } else {
+            navigateTo(tgt as PrimaryNavTab);
+          }
+          appendConsole(`Navigated to ${parsed.label}.`);
+          break;
+        }
+      }
+
+      logHistory({
+        category: 'direct',
+        title: parsed.label,
+        detail: parsed.raw,
+        riskLevel: parsed.riskLevel,
+        status: 'success',
+        durationMs: Date.now() - startedAt,
+      });
+      setTimeout(() => setCoreState('idle'), 280);
+    },
+    [
+      state.study,
+      state.files,
+      state.settings.hermes,
+      state.settings.providers.activeProvider,
+      state.settings.voice.ttsEnabled,
+      enqueueApproval,
+      logHistory,
+      navigateTo,
+      sendChatMessage,
+      startFocusForTask,
+      speakText,
+      handleDiscoverHermes,
+      sampleTelemetry,
+    ],
+  );
+
+  // --- Cancel Task Ribbon Operation ---
+  const handleCancelOperation = (op: ActiveOperation) => {
+    if (op.kind === 'chat') {
+      stopGeneration();
+    } else if (op.kind === 'focus') {
+      setFocusTimer((prev) => ({ ...prev, running: false }));
+      logHistory({
+        category: 'study',
+        title: 'Focus session paused from Task Ribbon',
+        detail: 'Timer stopped by user.',
+        riskLevel: 'T1',
+        status: 'cancelled',
+        durationMs: 1,
+      });
+    }
+  };
+
+  // --- Focus Session Completion ---
+  const handleCompleteFocusSession = () => {
+    const elapsedMin = Math.max(
+      1,
+      Math.round((focusTimer.totalSeconds - focusTimer.remainingSeconds) / 60) ||
+        Math.round(focusTimer.totalSeconds / 60),
+    );
+    const task = state.study.tasks.find((t) => t.id === focusTimer.selectedTaskId);
+    setFocusTimer((prev) => ({ ...prev, running: false, remainingSeconds: prev.totalSeconds }));
+
+    setState((prev) => ({
+      ...prev,
+      study: {
+        ...prev.study,
+        focusSessions: [
+          {
+            id: uid('fs'),
+            taskId: task?.id,
+            taskTitle: task?.title || 'General Self-Study',
+            subjectId: task?.subjectId,
+            durationMinutes: elapsedMin,
+            mode: focusTimer.mode,
+            completedAt: Date.now(),
+            completed: true,
+          },
+          ...prev.study.focusSessions,
+        ],
+        tasks: task
+          ? prev.study.tasks.map((t) =>
+              t.id === task.id ? { ...t, actualMinutes: t.actualMinutes + elapsedMin } : t,
+            )
+          : prev.study.tasks,
+      },
+    }));
+
+    logHistory({
+      category: 'study',
+      title: `Logged ${elapsedMin}m ${focusTimer.mode} session`,
+      detail: task ? task.title : 'General Self-Study',
+      riskLevel: 'T1',
+      status: 'success',
+      durationMs: 4,
+    });
+    setBannerNotice({
+      title: 'Session Logged',
+      body: `${elapsedMin} minutes recorded in Focus Room history.`,
+      tone: 'cyan',
+    });
+  };
+
+  // --- Backup & Syllabus JSON Downloads ---
+  const triggerJsonDownload = (filename: string, jsonText: string) => {
+    const blob = new Blob([jsonText], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const rootBgClass =
+    state.settings.theme === 'midnight' ? 'kyros-canvas-midnight' : 'kyros-canvas';
+  const motionClass = state.settings.reducedMotion ? 'reduced-motion' : '';
+
+  return (
+    <div className={`min-h-screen ${rootBgClass} ${motionClass} text-slate-100 flex flex-col md:flex-row`}>
+      {/* Desktop Full Sidebar & Tablet Compact Rail */}
+      <aside
+        aria-label="Primary Navigation"
+        className="hidden md:flex md:flex-col md:w-20 lg:w-64 shrink-0 border-r border-cyan-500/15 bg-[#060b1c]/90 backdrop-blur-xl sticky top-0 h-screen"
+      >
+        <div className="px-4 lg:px-5 h-16 flex items-center justify-center lg:justify-start gap-3 border-b border-slate-800/80">
+          <KyrosCoreOrb state={coreState} size="sm" onClick={() => setActiveTab('home')} ariaLabel="KYROS Home" />
+          <div className="hidden lg:block min-w-0">
+            <div className="font-display text-lg font-bold tracking-wider text-white">KYROS</div>
+            <div className="text-[11px] text-cyan-300/80 truncate">AI Command Center</div>
+          </div>
+        </div>
+
+        <nav className="flex-1 p-2.5 lg:p-3 space-y-1 overflow-y-auto">
+          {PRIMARY_NAV.map((item) => {
+            const Icon = item.icon;
+            const active =
+              item.id === 'more'
+                ? activeTab === 'more' && moreSubView !== 'monitor' && moreSubView !== 'settings'
+                : activeTab === item.id;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => navigateTo(item.id, item.id === 'more' ? 'hub' : undefined)}
+                aria-current={active ? 'page' : undefined}
+                aria-label={item.label}
+                className={`w-full min-h-[44px] px-3 rounded-xl flex items-center justify-center lg:justify-start gap-3 text-sm font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                  active
+                    ? 'bg-cyan-500/15 text-cyan-200 border border-cyan-400/35'
+                    : 'text-slate-400 hover:text-slate-100 hover:bg-slate-900/70 border border-transparent'
+                }`}
+              >
+                <Icon className="w-5 h-5 shrink-0" />
+                <span className="hidden lg:inline truncate">{item.label}</span>
+              </button>
+            );
+          })}
+
+          <div className="hidden lg:block pt-4 mt-4 border-t border-slate-800/80 space-y-1">
+            <div className="px-3 pb-1 text-[11px] text-slate-500 font-medium">System</div>
+            <button
+              type="button"
+              onClick={() => navigateTo('more', 'monitor')}
+              className={`w-full min-h-[40px] px-3 rounded-xl flex items-center gap-3 text-xs font-medium cursor-pointer ${
+                activeTab === 'more' && moreSubView === 'monitor'
+                  ? 'bg-cyan-500/15 text-cyan-200'
+                  : 'text-slate-400 hover:text-slate-100 hover:bg-slate-900/70'
+              }`}
+            >
+              <Activity className="w-4 h-4 shrink-0" />
+              <span>System Monitor</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => navigateTo('more', 'settings')}
+              className={`w-full min-h-[40px] px-3 rounded-xl flex items-center gap-3 text-xs font-medium cursor-pointer ${
+                activeTab === 'more' && moreSubView === 'settings'
+                  ? 'bg-cyan-500/15 text-cyan-200'
+                  : 'text-slate-400 hover:text-slate-100 hover:bg-slate-900/70'
+              }`}
+            >
+              <Settings className="w-4 h-4 shrink-0" />
+              <span>Settings</span>
+            </button>
+          </div>
+        </nav>
+
+        <div className="p-3 border-t border-slate-800/80">
+          <button
+            type="button"
+            onClick={() => setVoiceOpen(true)}
+            aria-label="Launch Voice Assistant"
+            className="w-full min-h-[42px] px-3 rounded-xl bg-gradient-to-r from-cyan-500/20 to-indigo-500/20 border border-cyan-400/35 text-xs font-medium text-cyan-100 hover:border-cyan-400/60 flex items-center justify-center lg:justify-start gap-2.5 cursor-pointer"
+          >
+            <Mic className="w-4 h-4 text-cyan-300 shrink-0" />
+            <span className="hidden lg:inline">Voice Assistant</span>
+          </button>
+        </div>
+      </aside>
+
+      {/* Main Workspace Column */}
+      <div className="flex-1 min-w-0 flex flex-col">
+        {/* Mobile Top Compact Bar (keeps total mobile sticky chrome <= 14.2% of 844px) */}
+        <header className="md:hidden sticky top-0 z-30 h-13 px-4 flex items-center justify-between bg-[#060b1c]/90 backdrop-blur-xl border-b border-cyan-500/15">
+          <button
+            type="button"
+            onClick={() => navigateTo('home')}
+            className="flex items-center gap-2 cursor-pointer"
+          >
+            <span className="font-display text-lg font-bold tracking-wider text-white">KYROS</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setVoiceOpen(true)}
+            aria-label="Open Voice Assistant"
+            className="min-h-[40px] min-w-[40px] inline-flex items-center justify-center rounded-xl bg-cyan-500/15 border border-cyan-400/35 text-cyan-200 cursor-pointer"
+          >
+            <Mic className="w-4 h-4" />
+          </button>
+        </header>
+
+        {/* Global Command Bar + Running Task Ribbon (sticky on md+ desktop, flows smoothly on mobile) */}
+        <div className="md:sticky md:top-0 z-20 px-4 sm:px-6 pt-3 pb-2 bg-[#050814]/85 backdrop-blur-lg border-b border-slate-800/60 space-y-2">
+          <GlobalCommandBar
+            hermesConnected={hermesStatus.connected}
+            onExecute={executeParsedCommand}
+            onOpenVoice={() => setVoiceOpen(true)}
+            busy={coreState === 'thinking'}
+          />
+
+          {/* Live Task Ribbon for active operations */}
+          {visibleActiveOps.length > 0 && (
+            <div
+              data-testid="task-ribbon"
+              className="flex flex-wrap items-center gap-2 px-3 py-1.5 rounded-xl bg-cyan-500/10 border border-cyan-400/25 text-xs"
+            >
+              <span className="text-cyan-300 font-medium">Running:</span>
+              {visibleActiveOps.map((op) => (
+                <div
+                  key={op.id}
+                  className="inline-flex items-center gap-2 px-2.5 py-1 rounded-lg bg-slate-950/80 border border-cyan-500/25 text-slate-100"
+                >
+                  <span className="font-mono-tabular">{op.label}</span>
+                  {op.cancellable && (
+                    <button
+                      type="button"
+                      onClick={() => handleCancelOperation(op)}
+                      className="text-rose-300 hover:text-rose-200 font-medium cursor-pointer"
+                      aria-label={`Cancel ${op.label}`}
+                    >
+                      Cancel
+                    </button>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
+
+          {/* Contextual Command Result / Notification Banner */}
+          {bannerNotice && (
+            <div
+              role="status"
+              className={`flex items-start justify-between gap-3 px-3.5 py-2.5 rounded-xl border text-xs ${
+                bannerNotice.tone === 'rose'
+                  ? 'bg-rose-500/10 border-rose-400/35 text-rose-100'
+                  : bannerNotice.tone === 'amber'
+                    ? 'bg-amber-500/10 border-amber-400/35 text-amber-100'
+                    : 'bg-cyan-500/10 border-cyan-400/30 text-cyan-50'
+              }`}
+            >
+              <div className="min-w-0">
+                <span className="font-semibold mr-2">{bannerNotice.title}:</span>
+                <span className="text-slate-200">{bannerNotice.body}</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setBannerNotice(null)}
+                aria-label="Dismiss notice"
+                className="text-slate-400 hover:text-white cursor-pointer shrink-0"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+          )}
+        </div>
+
+        {/* Content + Optional Desktop Right Activity Panel */}
+        <div className="flex-1 flex min-w-0">
+          <main className="flex-1 min-w-0 px-4 sm:px-6 py-5 pb-24 md:pb-8 max-w-6xl w-full mx-auto">
+            {activeTab === 'home' && (
+              <HomeView
+                coreState={coreState}
+                study={state.study}
+                providers={state.settings.providers}
+                geminiConfigured={Boolean(envStatus?.gemini.configured)}
+                hermesStatus={hermesStatus}
+                activeOps={visibleActiveOps}
+                pendingApprovals={pendingApprovals}
+                history={state.history}
+                hostMetrics={hostMetrics}
+                browserTelemetry={browserTelemetry}
+                onNavigate={navigateTo}
+                onStartFocusTask={startFocusForTask}
+                onRunCommand={(txt) => executeParsedCommand(routeCommand(txt, hermesStatus.connected))}
+                onOpenVoice={() => setVoiceOpen(true)}
+                onReviewApproval={(req) => setActiveApprovalModal(req)}
+              />
+            )}
+
+            {activeTab === 'chat' && (
+              <ChatView
+                conversations={state.conversations}
+                activeConversationId={activeConversationId}
+                providers={state.settings.providers}
+                geminiConfigured={Boolean(envStatus?.gemini.configured)}
+                openaiConfigured={Boolean(envStatus?.openai.configured)}
+                isGenerating={coreState === 'thinking'}
+                includeStudyContext={includeStudyContext}
+                onToggleStudyContext={setIncludeStudyContext}
+                onSelectConversation={setActiveConversationId}
+                onCreateConversation={() => {
+                  const newConv = {
+                    id: uid('conv'),
+                    title: 'New Conversation',
+                    createdAt: Date.now(),
+                    updatedAt: Date.now(),
+                    provider: state.settings.providers.activeProvider,
+                    messages: [
+                      {
+                        id: uid('msg'),
+                        role: 'assistant' as const,
+                        content: 'New session ready. How can I assist you?',
+                        timestamp: Date.now(),
+                        provider: 'direct' as const,
+                      },
+                    ],
+                  };
+                  setState((prev) => ({
+                    ...prev,
+                    conversations: [newConv, ...prev.conversations],
+                  }));
+                  setActiveConversationId(newConv.id);
+                }}
+                onDeleteConversation={(id) => {
+                  setState((prev) => {
+                    const remaining = prev.conversations.filter((c) => c.id !== id);
+                    if (remaining.length === 0) return prev;
+                    if (activeConversationId === id) {
+                      setActiveConversationId(remaining[0].id);
+                    }
+                    return { ...prev, conversations: remaining };
+                  });
+                }}
+                onChangeProvider={(provider: AIProviderId) =>
+                  setState((prev) => ({
+                    ...prev,
+                    settings: {
+                      ...prev.settings,
+                      providers: { ...prev.settings.providers, activeProvider: provider },
+                    },
+                  }))
+                }
+                onSendMessage={(content) => sendChatMessage(content)}
+                onStopGeneration={stopGeneration}
+                onRegenerateLast={() => {
+                  const conv = state.conversations.find((c) => c.id === activeConversationId);
+                  if (!conv) return;
+                  const lastUser = [...conv.messages].reverse().find((m) => m.role === 'user');
+                  if (!lastUser) return;
+                  sendChatMessage(lastUser.content);
+                }}
+                onSpeakText={speakText}
+                onOpenVoice={() => setVoiceOpen(true)}
+              />
+            )}
+
+            {activeTab === 'study' && (
+              <StudyManagerView
+                study={state.study}
+                activeTab={studyTab}
+                focusTimer={focusTimer}
+                onSelectTab={setStudyTab}
+                onAddSubject={(name, color, targetHours) => {
+                  setState((prev) => ({
+                    ...prev,
+                    study: {
+                      ...prev.study,
+                      subjects: [
+                        ...prev.study.subjects,
+                        { id: uid('sub'), name, color, icon: 'BookOpen', targetHoursPerWeek: targetHours },
+                      ],
+                    },
+                  }));
+                  logHistory({
+                    category: 'study',
+                    title: `Added subject: ${name}`,
+                    detail: `${targetHours} hrs/week target.`,
+                    riskLevel: 'T1',
+                    status: 'success',
+                    durationMs: 3,
+                  });
+                }}
+                onAddTask={(task) => {
+                  setState((prev) => ({
+                    ...prev,
+                    study: { ...prev.study, tasks: [{ ...task, id: uid('task') }, ...prev.study.tasks] },
+                  }));
+                  logHistory({
+                    category: 'study',
+                    title: `Added study task: ${task.title}`,
+                    detail: `${task.category} · ${task.estimatedMinutes} min (${task.date})`,
+                    riskLevel: 'T1',
+                    status: 'success',
+                    durationMs: 3,
+                  });
+                }}
+                onToggleTask={(taskId) => {
+                  const target = state.study.tasks.find((t) => t.id === taskId);
+                  const nextStatus = target?.status === 'completed' ? 'pending' : 'completed';
+                  setState((prev) => ({
+                    ...prev,
+                    study: {
+                      ...prev.study,
+                      tasks: prev.study.tasks.map((t) =>
+                        t.id === taskId
+                          ? {
+                              ...t,
+                              status: nextStatus,
+                              actualMinutes:
+                                nextStatus === 'completed' && t.actualMinutes === 0
+                                  ? t.estimatedMinutes
+                                  : t.actualMinutes,
+                            }
+                          : t,
+                      ),
+                    },
+                  }));
+                  if (target) {
+                    logHistory({
+                      category: 'study',
+                      title: `${nextStatus === 'completed' ? 'Completed' : 'Reopened'}: ${target.title}`,
+                      detail: `${target.estimatedMinutes} min · ${target.category}`,
+                      riskLevel: 'T1',
+                      status: 'success',
+                      durationMs: 2,
+                    });
+                  }
+                }}
+                onRescheduleTask={(taskId, newDate) => {
+                  setState((prev) => ({
+                    ...prev,
+                    study: {
+                      ...prev.study,
+                      tasks: prev.study.tasks.map((t) => (t.id === taskId ? { ...t, date: newDate } : t)),
+                    },
+                  }));
+                }}
+                onDeleteTask={(taskId) => {
+                  setState((prev) => ({
+                    ...prev,
+                    study: { ...prev.study, tasks: prev.study.tasks.filter((t) => t.id !== taskId) },
+                  }));
+                }}
+                onUpdateProfile={(patch) => {
+                  setState((prev) => ({
+                    ...prev,
+                    study: { ...prev.study, profile: { ...prev.study.profile, ...patch } },
+                  }));
+                }}
+                onToggleStage={(chapterId, stage) => {
+                  setState((prev) => ({
+                    ...prev,
+                    study: {
+                      ...prev.study,
+                      chapters: prev.study.chapters.map((ch) =>
+                        ch.id === chapterId
+                          ? { ...ch, stages: { ...ch.stages, [stage]: !ch.stages[stage] } }
+                          : ch,
+                      ),
+                    },
+                  }));
+                }}
+                onToggleTopic={(chapterId, topicId) => {
+                  setState((prev) => ({
+                    ...prev,
+                    study: {
+                      ...prev.study,
+                      chapters: prev.study.chapters.map((ch) =>
+                        ch.id === chapterId
+                          ? {
+                              ...ch,
+                              topics: ch.topics.map((t) =>
+                                t.id === topicId ? { ...t, completed: !t.completed } : t,
+                              ),
+                            }
+                          : ch,
+                      ),
+                    },
+                  }));
+                }}
+                onUpdateChapterMeta={(chapterId, patch) => {
+                  setState((prev) => ({
+                    ...prev,
+                    study: {
+                      ...prev.study,
+                      chapters: prev.study.chapters.map((ch) =>
+                        ch.id === chapterId ? { ...ch, ...patch } : ch,
+                      ),
+                    },
+                  }));
+                }}
+                onAddChapter={(ch) => {
+                  setState((prev) => ({
+                    ...prev,
+                    study: {
+                      ...prev.study,
+                      chapters: [
+                        ...prev.study.chapters,
+                        {
+                          id: uid('ch'),
+                          subjectId: ch.subjectId,
+                          title: ch.title,
+                          topics: ch.topics.map((t) => ({ id: uid('top'), title: t, completed: false })),
+                          stages: { C: false, N: false, Q: false, T: false, R: false },
+                          difficulty: ch.difficulty,
+                          confidence: 2,
+                          priority: ch.priority,
+                          notes: '',
+                          nextRevisionDue: addDaysIso(getTodayIso(), 1),
+                          revisionCount: 0,
+                        },
+                      ],
+                    },
+                  }));
+                }}
+                onDeleteChapter={(chapterId) => {
+                  setState((prev) => ({
+                    ...prev,
+                    study: {
+                      ...prev.study,
+                      chapters: prev.study.chapters.filter((c) => c.id !== chapterId),
+                    },
+                  }));
+                }}
+                onExportSyllabus={() => {
+                  triggerJsonDownload(
+                    `kyros-syllabus-${getTodayIso()}.json`,
+                    JSON.stringify(
+                      {
+                        profile: state.study.profile,
+                        subjects: state.study.subjects,
+                        chapters: state.study.chapters,
+                      },
+                      null,
+                      2,
+                    ),
+                  );
+                }}
+                onImportSyllabus={(jsonText) => {
+                  const parsed = JSON.parse(jsonText) as {
+                    subjects?: PersistedAppState['study']['subjects'];
+                    chapters?: PersistedAppState['study']['chapters'];
+                    profile?: Partial<PersistedAppState['study']['profile']>;
+                  };
+                  if (!Array.isArray(parsed.chapters)) {
+                    throw new Error('Syllabus JSON must include a chapters array.');
+                  }
+                  setState((prev) => ({
+                    ...prev,
+                    study: {
+                      ...prev.study,
+                      profile: parsed.profile ? { ...prev.study.profile, ...parsed.profile } : prev.study.profile,
+                      subjects: Array.isArray(parsed.subjects) && parsed.subjects.length > 0 ? parsed.subjects : prev.study.subjects,
+                      chapters: parsed.chapters!,
+                    },
+                  }));
+                  setBannerNotice({
+                    title: 'Syllabus Imported',
+                    body: `${parsed.chapters.length} chapters loaded into Study Manager.`,
+                    tone: 'cyan',
+                  });
+                }}
+                onCompleteRevision={(chapterId, confidenceAfter, questionsSolved) => {
+                  const todayIso = getTodayIso();
+                  const ch = state.study.chapters.find((c) => c.id === chapterId);
+                  if (!ch) return;
+                  const nextDue = computeNextRevisionDate(
+                    todayIso,
+                    ch.revisionCount + 1,
+                    confidenceAfter,
+                    state.study.profile.revisionIntervalsDays,
+                  );
+                  setState((prev) => ({
+                    ...prev,
+                    study: {
+                      ...prev.study,
+                      chapters: prev.study.chapters.map((c) =>
+                        c.id === chapterId
+                          ? {
+                              ...c,
+                              confidence: confidenceAfter,
+                              stages: { ...c.stages, R: true },
+                              lastRevisedAt: Date.now(),
+                              nextRevisionDue: nextDue,
+                              revisionCount: c.revisionCount + 1,
+                            }
+                          : c,
+                      ),
+                      revisionHistory: [
+                        {
+                          id: uid('rev'),
+                          chapterId,
+                          subjectId: ch.subjectId,
+                          completedAt: Date.now(),
+                          confidenceAfter,
+                          questionsSolved,
+                          nextDueDate: nextDue,
+                        },
+                        ...prev.study.revisionHistory,
+                      ],
+                    },
+                  }));
+                  logHistory({
+                    category: 'study',
+                    title: `Revised: ${ch.title}`,
+                    detail: `${questionsSolved} questions · Next due ${nextDue}`,
+                    riskLevel: 'T1',
+                    status: 'success',
+                    durationMs: 4,
+                  });
+                }}
+                onUpdateRevisionIntervals={(intervals) => {
+                  setState((prev) => ({
+                    ...prev,
+                    study: {
+                      ...prev.study,
+                      profile: { ...prev.study.profile, revisionIntervalsDays: intervals },
+                    },
+                  }));
+                }}
+                onAddMistake={(entry) => {
+                  setState((prev) => ({
+                    ...prev,
+                    study: {
+                      ...prev.study,
+                      mistakes: [{ ...entry, id: uid('mis') }, ...prev.study.mistakes],
+                    },
+                  }));
+                  logHistory({
+                    category: 'study',
+                    title: `Logged mistake: ${entry.questionTopic}`,
+                    detail: `${entry.mistakeType} · Retry scheduled ${entry.retryDate}`,
+                    riskLevel: 'T1',
+                    status: 'success',
+                    durationMs: 3,
+                  });
+                }}
+                onMarkMistakeMastered={(id) => {
+                  setState((prev) => ({
+                    ...prev,
+                    study: {
+                      ...prev.study,
+                      mistakes: prev.study.mistakes.map((m) =>
+                        m.id === id ? { ...m, retryStatus: 'mastered', retryCount: m.retryCount + 1 } : m,
+                      ),
+                    },
+                  }));
+                }}
+                onRescheduleMistakeRetry={(id, nextDate) => {
+                  setState((prev) => ({
+                    ...prev,
+                    study: {
+                      ...prev.study,
+                      mistakes: prev.study.mistakes.map((m) =>
+                        m.id === id ? { ...m, retryDate: nextDate, retryCount: m.retryCount + 1 } : m,
+                      ),
+                    },
+                  }));
+                }}
+                onDeleteMistake={(id) => {
+                  setState((prev) => ({
+                    ...prev,
+                    study: { ...prev.study, mistakes: prev.study.mistakes.filter((m) => m.id !== id) },
+                  }));
+                }}
+                onAddTest={(record) => {
+                  setState((prev) => ({
+                    ...prev,
+                    study: { ...prev.study, tests: [{ ...record, id: uid('test') }, ...prev.study.tests] },
+                  }));
+                  logHistory({
+                    category: 'study',
+                    title: `Recorded test: ${record.title}`,
+                    detail: `${record.obtainedMarks}/${record.maxMarks} marks`,
+                    riskLevel: 'T1',
+                    status: 'success',
+                    durationMs: 3,
+                  });
+                }}
+                onDeleteTest={(id) => {
+                  setState((prev) => ({
+                    ...prev,
+                    study: { ...prev.study, tests: prev.study.tests.filter((t) => t.id !== id) },
+                  }));
+                }}
+                onAddExam={(exam) => {
+                  setState((prev) => ({
+                    ...prev,
+                    study: { ...prev.study, exams: [...prev.study.exams, { ...exam, id: uid('exam') }] },
+                  }));
+                }}
+                onDeleteExam={(id) => {
+                  setState((prev) => ({
+                    ...prev,
+                    study: { ...prev.study, exams: prev.study.exams.filter((e) => e.id !== id) },
+                  }));
+                }}
+                onStartFocusTask={startFocusForTask}
+                onFocusStartPause={() => setFocusTimer((prev) => ({ ...prev, running: !prev.running }))}
+                onFocusReset={() =>
+                  setFocusTimer((prev) => ({ ...prev, running: false, remainingSeconds: prev.totalSeconds }))
+                }
+                onFocusSetPreset={(minutes, mode) =>
+                  setFocusTimer((prev) => ({
+                    ...prev,
+                    running: false,
+                    mode,
+                    totalSeconds: minutes * 60,
+                    remainingSeconds: minutes * 60,
+                  }))
+                }
+                onFocusSelectTask={(taskId) => setFocusTimer((prev) => ({ ...prev, selectedTaskId: taskId }))}
+                onFocusCompleteSession={handleCompleteFocusSession}
+                onLaunchCoachPrompt={(prompt) => {
+                  setIncludeStudyContext(true);
+                  setActiveTab('chat');
+                  sendChatMessage(prompt);
+                }}
+              />
+            )}
+
+            {activeTab === 'terminal' && (
+              <TerminalActivityView
+                history={state.history}
+                pendingApprovals={pendingApprovals}
+                hermesConnected={hermesStatus.connected}
+                consoleOutputs={consoleOutputs}
+                onExecuteCommand={executeParsedCommand}
+                onReviewApproval={(req) => setActiveApprovalModal(req)}
+                onRequestClearHistory={() =>
+                  enqueueApproval({
+                    title: 'Clear Task History',
+                    action: 'Clear Task History',
+                    target: 'Local KYROS Task History Log',
+                    expectedEffect: 'Permanently removes all entries from local task history.',
+                    riskLevel: 'T2',
+                  })
+                }
+              />
+            )}
+
+            {activeTab === 'files' && (
+              <FilesView
+                files={state.files}
+                bridgeConnected={hermesStatus.connected}
+                onCreateFile={(file) => {
+                  const now = Date.now();
+                  const created: WorkspaceFile = {
+                    ...file,
+                    id: uid('file'),
+                    createdAt: now,
+                    updatedAt: now,
+                    source: 'browser-workspace',
+                  };
+                  setState((prev) => ({ ...prev, files: [created, ...prev.files] }));
+                  logHistory({
+                    category: 'file',
+                    title: `Created file: ${file.name}`,
+                    detail: `Saved to browser workspace (${file.folder}).`,
+                    riskLevel: 'T1',
+                    status: 'success',
+                    durationMs: 4,
+                  });
+                }}
+                onUpdateFileContent={(id, content) => {
+                  setState((prev) => ({
+                    ...prev,
+                    files: prev.files.map((f) =>
+                      f.id === id
+                        ? { ...f, content, sizeBytes: new Blob([content]).size, updatedAt: Date.now() }
+                        : f,
+                    ),
+                  }));
+                }}
+                onMoveToTrash={(id) => {
+                  setState((prev) => ({
+                    ...prev,
+                    files: prev.files.map((f) => (f.id === id ? { ...f, trashedAt: Date.now() } : f)),
+                  }));
+                }}
+                onRestoreFromTrash={(id) => {
+                  setState((prev) => ({
+                    ...prev,
+                    files: prev.files.map((f) => (f.id === id ? { ...f, trashedAt: undefined } : f)),
+                  }));
+                }}
+                onRequestPermanentDelete={(file) =>
+                  enqueueApproval({
+                    title: `Permanently delete ${file.name}`,
+                    action: 'Permanent File Deletion',
+                    target: `${file.folder}/${file.name}`,
+                    expectedEffect:
+                      'Irreversibly removes this file from your browser workspace storage. Cannot be recovered from Trash.',
+                    riskLevel: 'T2',
+                    payload: { fileId: file.id },
+                  })
+                }
+              />
+            )}
+
+            {activeTab === 'more' && (
+              <>
+                {moreSubView === 'hub' && (
+                  <MoreHubPanel
+                    onSelectSubView={setMoreSubView}
+                    onOpenTerminalHistory={() => setActiveTab('terminal')}
+                    memoryCount={state.memories.length}
+                    shortcutCount={state.shortcuts.length}
+                  />
+                )}
+                {moreSubView === 'launcher' && (
+                  <AppLauncherView
+                    bridgeConnected={hermesStatus.connected}
+                    onBack={() => setMoreSubView('hub')}
+                    onLaunchApp={(appId) => {
+                      const app = ALLOWLISTED_WEB_APPS.find((a) => a.id === appId);
+                      if (app) {
+                        logHistory({
+                          category: 'direct',
+                          title: `Opened allowlisted link: ${app.name}`,
+                          detail: app.url,
+                          riskLevel: 'T1',
+                          status: 'success',
+                          durationMs: 2,
+                        });
+                      }
+                    }}
+                    onRequestNotificationPerm={async () => {
+                      if (typeof window === 'undefined' || !('Notification' in window)) {
+                        setBannerNotice({
+                          title: 'Notifications Unsupported',
+                          body: 'This browser runtime does not support the Notifications API.',
+                          tone: 'amber',
+                        });
+                        return;
+                      }
+                      const perm = await Notification.requestPermission();
+                      setState((prev) => ({
+                        ...prev,
+                        settings: { ...prev.settings, notificationsEnabled: perm === 'granted' },
+                      }));
+                      setBannerNotice({
+                        title: 'Notification Permission',
+                        body: `Browser permission status: ${perm}.`,
+                        tone: perm === 'granted' ? 'cyan' : 'amber',
+                      });
+                    }}
+                  />
+                )}
+                {moreSubView === 'skills' && (
+                  <SkillsView hermesConnected={hermesStatus.connected} onBack={() => setMoreSubView('hub')} />
+                )}
+                {moreSubView === 'memory' && (
+                  <MemoryView
+                    memories={state.memories}
+                    memoryEnabled={state.settings.memoryEnabled}
+                    onToggleMemoryEnabled={(enabled) =>
+                      setState((prev) => ({
+                        ...prev,
+                        settings: { ...prev.settings, memoryEnabled: enabled },
+                      }))
+                    }
+                    onAddMemory={(item) => {
+                      const now = Date.now();
+                      setState((prev) => ({
+                        ...prev,
+                        memories: [{ ...item, id: uid('mem'), createdAt: now, updatedAt: now }, ...prev.memories],
+                      }));
+                    }}
+                    onUpdateMemory={(id, title, content) => {
+                      setState((prev) => ({
+                        ...prev,
+                        memories: prev.memories.map((m) =>
+                          m.id === id ? { ...m, title, content, updatedAt: Date.now() } : m,
+                        ),
+                      }));
+                    }}
+                    onDeleteMemory={(id) => {
+                      setState((prev) => ({
+                        ...prev,
+                        memories: prev.memories.filter((m) => m.id !== id),
+                      }));
+                    }}
+                    onBack={() => setMoreSubView('hub')}
+                  />
+                )}
+                {moreSubView === 'automations' && (
+                  <AutomationsView
+                    shortcuts={state.shortcuts}
+                    onRunShortcut={(sc) => {
+                      setState((prev) => ({
+                        ...prev,
+                        shortcuts: prev.shortcuts.map((s) =>
+                          s.id === sc.id ? { ...s, lastRunAt: Date.now() } : s,
+                        ),
+                      }));
+                      executeParsedCommand(routeCommand(sc.command, hermesStatus.connected));
+                    }}
+                    onAddShortcut={(sc) => {
+                      setState((prev) => ({
+                        ...prev,
+                        shortcuts: [{ ...sc, id: uid('sc') }, ...prev.shortcuts],
+                      }));
+                    }}
+                    onDeleteShortcut={(id) => {
+                      setState((prev) => ({
+                        ...prev,
+                        shortcuts: prev.shortcuts.filter((s) => s.id !== id),
+                      }));
+                    }}
+                    onBack={() => setMoreSubView('hub')}
+                  />
+                )}
+                {moreSubView === 'monitor' && (
+                  <SystemMonitorView
+                    hostMetrics={hostMetrics}
+                    metricsHistory={metricsHistory}
+                    browserTelemetry={browserTelemetry}
+                    hermesStatus={hermesStatus}
+                    geminiConfigured={Boolean(envStatus?.gemini.configured)}
+                    activeOps={visibleActiveOps}
+                    onRefresh={sampleTelemetry}
+                    onBack={() => setMoreSubView('hub')}
+                  />
+                )}
+                {moreSubView === 'settings' && (
+                  <SettingsView
+                    settings={state.settings}
+                    studyProfile={state.study.profile}
+                    envStatus={envStatus}
+                    hermesStatus={hermesStatus}
+                    onUpdateSettings={(patch) =>
+                      setState((prev) => ({ ...prev, settings: { ...prev.settings, ...patch } }))
+                    }
+                    onUpdateProviders={(patch) =>
+                      setState((prev) => ({
+                        ...prev,
+                        settings: {
+                          ...prev.settings,
+                          providers: { ...prev.settings.providers, ...patch },
+                        },
+                      }))
+                    }
+                    onUpdateHermes={(patch) =>
+                      setState((prev) => ({
+                        ...prev,
+                        settings: {
+                          ...prev.settings,
+                          hermes: { ...prev.settings.hermes, ...patch },
+                        },
+                      }))
+                    }
+                    onUpdateVoice={(patch) =>
+                      setState((prev) => ({
+                        ...prev,
+                        settings: {
+                          ...prev.settings,
+                          voice: { ...prev.settings.voice, ...patch },
+                        },
+                      }))
+                    }
+                    onUpdateStudyProfile={(patch) =>
+                      setState((prev) => ({
+                        ...prev,
+                        study: { ...prev.study, profile: { ...prev.study.profile, ...patch } },
+                      }))
+                    }
+                    onTestHermes={handleDiscoverHermes}
+                    onExportBackup={() => {
+                      triggerJsonDownload(`kyros-backup-${getTodayIso()}.json`, serializeBackup(state));
+                    }}
+                    onImportBackup={(jsonText) => {
+                      const restored = parseBackup(jsonText);
+                      setState(restored);
+                      if (restored.conversations[0]?.id) {
+                        setActiveConversationId(restored.conversations[0].id);
+                      }
+                    }}
+                    onRequestResetWorkspace={() =>
+                      enqueueApproval({
+                        title: 'Reset Local KYROS Workspace',
+                        action: 'Reset Local Workspace',
+                        target: 'IndexedDB & localStorage Workspace',
+                        expectedEffect:
+                          'Replaces all local study tasks, syllabus progress, notes, memories, and settings with initial defaults.',
+                        riskLevel: 'T2',
+                      })
+                    }
+                    onBack={() => setMoreSubView('hub')}
+                  />
+                )}
+              </>
+            )}
+          </main>
+
+          {/* Optional Desktop Right-Side Live Activity Panel */}
+          {state.settings.showRightActivityPanel && (
+            <aside
+              aria-label="Live Activity Sidebar"
+              className="hidden xl:flex xl:flex-col w-72 shrink-0 border-l border-cyan-500/15 bg-[#060b1c]/60 p-4 space-y-5"
+            >
+              <div className="kyros-panel rounded-2xl p-4 flex items-center gap-3">
+                <KyrosCoreOrb state={coreState} size="sm" onClick={() => setVoiceOpen(true)} />
+                <div className="min-w-0">
+                  <div className="text-xs font-medium text-white">{getCoreStateLabel(coreState)}</div>
+                  <div className="text-[11px] text-slate-400 font-mono-tabular truncate">
+                    {state.settings.providers.activeProvider} · {hermesStatus.connected ? 'Hermes On' : 'Hermes Off'}
+                  </div>
+                </div>
+              </div>
+
+              <div className="space-y-2 text-xs">
+                <div className="text-slate-400 font-medium">Live Host Telemetry</div>
+                <div className="kyros-panel-subtle rounded-xl p-3 space-y-1.5 font-mono-tabular">
+                  <div className="flex justify-between">
+                    <span className="text-slate-400">CPU</span>
+                    <span className="text-cyan-300">
+                      {hostMetrics ? `${hostMetrics.cpu.usagePercent}%` : '—'}
+                    </span>
+                  </div>
+                  <div className="flex justify-between">
+                    <span className="text-slate-400">RAM</span>
+                    <span className="text-violet-300">
+                      {hostMetrics ? `${hostMetrics.ram.usagePercent}%` : '—'}
+                    </span>
+                  </div>
+                  <div className="flex justify-between">
+                    <span className="text-slate-400">Storage</span>
+                    <span className="text-slate-200">
+                      {browserTelemetry?.storageUsedBytes !== null && browserTelemetry?.storageUsedBytes !== undefined
+                        ? formatBytes(browserTelemetry.storageUsedBytes)
+                        : 'Local'}
+                    </span>
+                  </div>
+                </div>
+              </div>
+
+              <div className="flex-1 min-h-0 flex flex-col">
+                <div className="flex items-center justify-between text-xs mb-2">
+                  <span className="text-slate-400 font-medium">Activity Feed</span>
+                  <button
+                    type="button"
+                    onClick={() => navigateTo('terminal')}
+                    className="text-cyan-300 hover:text-cyan-200 cursor-pointer"
+                  >
+                    All
+                  </button>
+                </div>
+                <ul className="space-y-2 overflow-y-auto flex-1 pr-1">
+                  {state.history.slice(0, 7).map((entry) => (
+                    <li key={entry.id} className="rounded-xl bg-slate-900/60 border border-slate-800/80 p-2.5 text-xs">
+                      <div className="flex items-center gap-1.5 text-slate-200 font-medium truncate">
+                        <CheckCircle2
+                          className={`w-3.5 h-3.5 shrink-0 ${
+                            entry.status === 'error'
+                              ? 'text-rose-400'
+                              : entry.status === 'denied' || entry.status === 'cancelled'
+                                ? 'text-amber-400'
+                                : 'text-emerald-400'
+                          }`}
+                        />
+                        <span className="truncate">{entry.title}</span>
+                      </div>
+                      <div className="text-[11px] text-slate-500 mt-0.5 truncate">{entry.detail}</div>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            </aside>
+          )}
+        </div>
+      </div>
+
+      {/* Mobile Bottom Navigation Bar */}
+      <nav
+        aria-label="Mobile Primary Navigation"
+        className="md:hidden fixed bottom-0 left-0 right-0 z-40 h-16 bg-[#060b1c]/95 backdrop-blur-xl border-t border-cyan-500/20 grid grid-cols-6 items-center px-1"
+      >
+        {PRIMARY_NAV.map((item) => {
+          const Icon = item.icon;
+          const active = activeTab === item.id;
+          return (
+            <button
+              key={item.id}
+              type="button"
+              onClick={() => navigateTo(item.id, item.id === 'more' ? 'hub' : undefined)}
+              aria-current={active ? 'page' : undefined}
+              className={`min-h-[48px] flex flex-col items-center justify-center gap-1 rounded-xl transition-colors cursor-pointer ${
+                active ? 'text-cyan-300' : 'text-slate-400'
+              }`}
+            >
+              <Icon className="w-5 h-5" />
+              <span className="text-[10px] font-medium leading-none">{item.shortLabel}</span>
+            </button>
+          );
+        })}
+      </nav>
+
+      {/* Voice Assistant Overlay */}
+      <VoiceOverlay
+        open={voiceOpen}
+        voiceSettings={state.settings.voice}
+        onUpdateVoiceSettings={(patch) =>
+          setState((prev) => ({
+            ...prev,
+            settings: { ...prev.settings, voice: { ...prev.settings.voice, ...patch } },
+          }))
+        }
+        onSubmitTranscript={(text) => {
+          executeParsedCommand(routeCommand(text, hermesStatus.connected));
+        }}
+        onClose={() => setVoiceOpen(false)}
+      />
+
+      {/* Explicit T2/T3 Approval Gate Modal */}
+      <ApprovalModal
+        request={activeApprovalModal}
+        onApprove={handleApproveRequest}
+        onDeny={handleDenyRequest}
+      />
+    </div>
+  );
+}
+
+// Unused type helper guard
+type _UnusedRiskGuard = RiskLevel;
+export type { _UnusedRiskGuard };
