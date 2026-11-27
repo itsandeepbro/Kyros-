@@ -3,7 +3,65 @@ import express from 'express';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { GoogleGenAI } from '@google/genai';
+import { GoogleGenAI, ThinkingLevel } from '@google/genai';
+import { registerMultiAgentRoutes } from './server/multiAgentRoutes';
+
+const GEMINI_FAST_CHAIN = [
+  'gemini-3.5-flash-lite',
+  'gemini-3.8-flash',
+  'gemini-4-hydrogen',
+  'gemini-3.1-flash-lite',
+] as const;
+
+function buildGeminiFallbackChain(requested?: string): string[] {
+  const clean = (requested || '').trim();
+  const list: string[] = [];
+  if (clean && /^[a-zA-Z0-9._-]+$/.test(clean) && !/gemini-(1\.5|2\.0|pro$)/i.test(clean)) {
+    list.push(clean);
+  }
+  for (const m of GEMINI_FAST_CHAIN) {
+    if (!list.includes(m)) list.push(m);
+  }
+  return list;
+}
+
+function shouldFallbackGeminiError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err || '');
+  return /\b(429|503|500|504|404|NOT_FOUND|RESOURCE_EXHAUSTED|UNAVAILABLE|OVERLOADED|DEADLINE_EXCEEDED|timeout|aborted)\b/i.test(msg);
+}
+
+async function withTimeoutRace<T>(promise: Promise<T>, ms: number, signal?: AbortSignal): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => {
+      const err = new Error(`Model request timed out after ${Math.round(ms / 1000)}s.`);
+      err.name = 'AbortError';
+      reject(err);
+    }, ms);
+    const onAbort = () => {
+      clearTimeout(timer);
+      const err = new Error('Request cancelled.');
+      err.name = 'AbortError';
+      reject(err);
+    };
+    if (signal?.aborted) {
+      onAbort();
+      return;
+    }
+    signal?.addEventListener('abort', onAbort, { once: true });
+    promise.then(
+      (v) => {
+        clearTimeout(timer);
+        signal?.removeEventListener('abort', onAbort);
+        resolve(v);
+      },
+      (e) => {
+        clearTimeout(timer);
+        signal?.removeEventListener('abort', onAbort);
+        reject(e);
+      },
+    );
+  });
+}
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -150,8 +208,8 @@ app.get('/api/providers/status', (_req, res) => {
   res.json({
     gemini: {
       configured: hasGemini,
-      defaultModel: 'gemini-4-hydrogen',
-      supportedModels: ['gemini-4-hydrogen', 'gemini-3.1-flash-lite'],
+      defaultModel: 'gemini-3.5-flash-lite',
+      supportedModels: ['gemini-3.5-flash-lite', 'gemini-3.8-flash', 'gemini-4-hydrogen'],
       authSource: hasGemini ? 'Server environment (GEMINI_API_KEY)' : 'Not configured in server Secrets',
     },
     ollama: {
@@ -214,32 +272,52 @@ app.post('/api/ai/test', async (req, res) => {
           error: 'GEMINI_API_KEY is not configured in server Secrets.',
         });
       }
-      const targetModel = (model && ['gemini-4-hydrogen', 'gemini-3.1-flash-lite'].includes(model))
-        ? model
-        : 'gemini-4-hydrogen';
+      const candidates = buildGeminiFallbackChain(model);
+      let usedModel = candidates[0];
+      let reply = '';
+      let lastErr: unknown = null;
 
-      const response = await ai.models.generateContent({
-        model: targetModel,
-        contents: 'Reply with exactly: KYROS connection verified.',
-        config: {
-          systemInstruction: 'Respond concisely in one short sentence.',
-        },
-      });
+      for (const candidate of candidates) {
+        try {
+          usedModel = candidate;
+          const cfg: Record<string, unknown> = {
+            systemInstruction: 'Respond concisely in one short sentence.',
+          };
+          if (candidate === 'gemini-4-hydrogen') {
+            cfg.thinkingConfig = { thinkingLevel: ThinkingLevel.LOW };
+          }
+          const response = await withTimeoutRace(
+            ai.models.generateContent({
+              model: candidate,
+              contents: 'Reply with exactly: KYROS connection verified.',
+              config: cfg,
+            }),
+            Math.min(10000, timeout),
+            controller.signal,
+          );
+          reply = (response.text || '').trim();
+          if (reply) break;
+        } catch (err) {
+          lastErr = err;
+          if (!shouldFallbackGeminiError(err) || controller.signal.aborted) break;
+        }
+      }
+
       clearTimeout(timer);
-      const reply = (response.text || '').trim();
       if (!reply) {
+        const errMsg = lastErr instanceof Error ? lastErr.message : 'Model returned an empty completion payload.';
         return res.status(502).json({
           ok: false,
           provider: 'gemini',
-          model: targetModel,
+          model: usedModel,
           latencyMs: Date.now() - startedAt,
-          error: 'Model returned an empty completion payload.',
+          error: errMsg,
         });
       }
       return res.json({
         ok: true,
         provider: 'gemini',
-        model: targetModel,
+        model: usedModel,
         latencyMs: Date.now() - startedAt,
         sampleReply: reply.slice(0, 140),
         capabilities: { streaming: true, systemInstruction: true, toolCalling: true },
@@ -431,10 +509,8 @@ app.post('/api/ai/chat', async (req, res) => {
         });
       }
 
-      const allowedModels = ['gemini-4-hydrogen', 'gemini-3.1-flash-lite'];
-      const targetModel = payload.model && allowedModels.includes(payload.model)
-        ? payload.model
-        : 'gemini-4-hydrogen';
+      const candidates = buildGeminiFallbackChain(payload.model);
+      const perAttemptMs = Math.min(10000, timeoutMs);
 
       const contents = messages
         .filter((m) => m.role === 'user' || m.role === 'assistant')
@@ -443,44 +519,109 @@ app.post('/api/ai/chat', async (req, res) => {
           parts: [{ text: String(m.content || '') }],
         }));
 
-      const systemInstruction = payload.systemInstruction ||
-        'You are KYROS, a calm, concise, intelligent personal AI command center assistant inspired by JARVIS. Never fabricate live system metrics, completed actions, or study data.';
+      const systemInstruction =
+        payload.systemInstruction ||
+        'You are KYROS, a calm, concise, ultra-fast personal AI command center assistant inspired by JARVIS. Keep answers crisp and direct. Never fabricate live system metrics, completed actions, or study data.';
 
       if (wantsStream) {
         res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
         res.setHeader('Cache-Control', 'no-cache, no-transform');
         res.setHeader('Connection', 'keep-alive');
+        res.setHeader('X-Accel-Buffering', 'no');
         res.flushHeaders?.();
 
-        const streamResp = await ai.models.generateContentStream({
-          model: targetModel,
-          contents,
-          config: { systemInstruction },
-        });
-
         let fullText = '';
-        for await (const chunk of streamResp) {
+        let usedModel = candidates[0];
+        let lastErr: unknown = null;
+
+        for (const candidate of candidates) {
           if (controller.signal.aborted) break;
-          const delta = chunk.text || '';
-          if (delta) {
-            fullText += delta;
-            sendSseEvent('delta', { text: delta });
+          usedModel = candidate;
+          try {
+            const cfg: Record<string, unknown> = { systemInstruction };
+            if (candidate === 'gemini-4-hydrogen') {
+              cfg.thinkingConfig = { thinkingLevel: ThinkingLevel.LOW };
+            }
+            const streamResp = await withTimeoutRace(
+              ai.models.generateContentStream({
+                model: candidate,
+                contents,
+                config: cfg,
+              }),
+              perAttemptMs,
+              controller.signal,
+            );
+
+            for await (const chunk of streamResp) {
+              if (controller.signal.aborted) break;
+              const delta = chunk.text || '';
+              if (delta) {
+                fullText += delta;
+                sendSseEvent('delta', { text: delta, model: candidate });
+              }
+            }
+            if (fullText.length > 0 || controller.signal.aborted) {
+              lastErr = null;
+              break;
+            }
+          } catch (err) {
+            lastErr = err;
+            if (fullText.length > 0 || !shouldFallbackGeminiError(err) || controller.signal.aborted) {
+              break;
+            }
           }
         }
+
         clearTimeout(timer);
-        sendSseEvent('done', { provider: 'gemini', model: targetModel, text: fullText });
+        if (!fullText && lastErr) {
+          sendSseEvent('error', {
+            error: lastErr instanceof Error ? lastErr.message : 'Gemini streaming failed across fallback models.',
+          });
+          return res.end();
+        }
+        sendSseEvent('done', { provider: 'gemini', model: usedModel, text: fullText });
         return res.end();
       } else {
-        const resp = await ai.models.generateContent({
-          model: targetModel,
-          contents,
-          config: { systemInstruction },
-        });
+        let fullText = '';
+        let usedModel = candidates[0];
+        let lastErr: unknown = null;
+
+        for (const candidate of candidates) {
+          if (controller.signal.aborted) break;
+          usedModel = candidate;
+          try {
+            const cfg: Record<string, unknown> = { systemInstruction };
+            if (candidate === 'gemini-4-hydrogen') {
+              cfg.thinkingConfig = { thinkingLevel: ThinkingLevel.LOW };
+            }
+            const resp = await withTimeoutRace(
+              ai.models.generateContent({
+                model: candidate,
+                contents,
+                config: cfg,
+              }),
+              perAttemptMs,
+              controller.signal,
+            );
+            fullText = resp.text || '';
+            if (fullText) {
+              lastErr = null;
+              break;
+            }
+          } catch (err) {
+            lastErr = err;
+            if (!shouldFallbackGeminiError(err) || controller.signal.aborted) break;
+          }
+        }
+
         clearTimeout(timer);
+        if (!fullText && lastErr) {
+          throw lastErr;
+        }
         return res.json({
           provider: 'gemini',
-          model: targetModel,
-          text: resp.text || '',
+          model: usedModel,
+          text: fullText,
         });
       }
     }
@@ -846,6 +987,9 @@ app.post('/api/hermes/delegate', async (req, res) => {
   }
 });
 
+// --- Multi-Agent Orchestrator, Auth, Registry & Phase 3 Worker Queue Routes ---
+registerMultiAgentRoutes(app);
+
 // --- Vite Dev / Production Static Serving ---
 async function startServer() {
   if (process.env.NODE_ENV !== 'production') {
@@ -858,6 +1002,9 @@ async function startServer() {
   } else {
     const distPath = path.resolve(__dirname, 'dist');
     app.use(express.static(distPath));
+    app.use('/api', (_req, res) => {
+      res.status(404).json({ error: 'API endpoint not found.' });
+    });
     app.get('*', (_req, res) => {
       res.sendFile(path.join(distPath, 'index.html'));
     });

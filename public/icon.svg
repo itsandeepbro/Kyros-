@@ -1,0 +1,54 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <radialGradient id="bgGrad" cx="50%" cy="45%" r="65%">
+      <stop offset="0%" stop-color="#0d1b3e" />
+      <stop offset="55%" stop-color="#070d22" />
+      <stop offset="100%" stop-color="#050814" />
+    </radialGradient>
+    <linearGradient id="ringOuter" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#22d3ee" />
+      <stop offset="50%" stop-color="#38bdf8" />
+      <stop offset="100%" stop-color="#8b5cf6" />
+    </linearGradient>
+    <linearGradient id="ringInner" x1="100%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#a78bfa" />
+      <stop offset="55%" stop-color="#22d3ee" />
+      <stop offset="100%" stop-color="#06b6d4" />
+    </linearGradient>
+    <linearGradient id="kGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#e0f2fe" />
+      <stop offset="45%" stop-color="#67e8f9" />
+      <stop offset="100%" stop-color="#c4b5fd" />
+    </linearGradient>
+    <radialGradient id="coreGlow" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#22d3ee" stop-opacity="0.35" />
+      <stop offset="60%" stop-color="#6366f1" stop-opacity="0.12" />
+      <stop offset="100%" stop-color="#050814" stop-opacity="0" />
+    </radialGradient>
+  </defs>
+
+  <!-- Full-bleed dark cosmic canvas -->
+  <rect width="512" height="512" rx="96" fill="url(#bgGrad)" />
+
+  <!-- Subtle radial ambient aura -->
+  <circle cx="256" cy="256" r="210" fill="url(#coreGlow)" />
+
+  <!-- Outer segmented telemetry ring -->
+  <circle cx="256" cy="256" r="196" fill="none" stroke="url(#ringOuter)" stroke-width="6" stroke-dasharray="88 20 36 18 110 22" stroke-linecap="round" opacity="0.92" />
+
+  <!-- Secondary fine precision ring -->
+  <circle cx="256" cy="256" r="168" fill="none" stroke="url(#ringInner)" stroke-width="10" opacity="0.88" />
+  <circle cx="256" cy="256" r="146" fill="#060c1f" stroke="#22d3ee" stroke-opacity="0.35" stroke-width="2.5" />
+
+  <!-- Cardinal tick nodes -->
+  <circle cx="256" cy="60" r="5.5" fill="#22d3ee" />
+  <circle cx="452" cy="256" r="5.5" fill="#8b5cf6" />
+  <circle cx="256" cy="452" r="5.5" fill="#22d3ee" />
+  <circle cx="60" cy="256" r="5.5" fill="#38bdf8" />
+
+  <!-- Geometric KYROS 'K' monogram -->
+  <path
+    d="M192 162 H226 V240 L294 162 H336 L264 246 L342 350 H298 L239 270 L226 285 V350 H192 Z"
+    fill="url(#kGrad)"
+  />
+</svg>

@@ -3,11 +3,11 @@
 
 @layer base {
   :root {
-    --kyros-bg: #050814;
-    --kyros-surface: rgba(12, 20, 40, 0.78);
-    --kyros-surface-solid: #0b1327;
-    --kyros-border: rgba(56, 189, 248, 0.16);
-    --kyros-cyan: #22d3ee;
+    --kyros-bg: #03060c;
+    --kyros-surface: rgba(10, 17, 32, 0.84);
+    --kyros-surface-solid: #080f1e;
+    --kyros-border: rgba(0, 240, 255, 0.16);
+    --kyros-cyan: #00f0ff;
     --kyros-violet: #8b5cf6;
   }
 
@@ -27,38 +27,78 @@
   }
 }
 
-/* Controlled futuristic background field matching KYROS reference */
+/* Deep Obsidian JARVIS Canvas (#03060c) */
 .kyros-canvas {
-  background-color: #050814;
+  background-color: #03060c;
   background-image:
-    radial-gradient(ellipse 75% 45% at 50% -10%, rgba(14, 165, 233, 0.16), transparent 65%),
-    radial-gradient(ellipse 50% 40% at 85% 15%, rgba(124, 58, 237, 0.12), transparent 60%),
-    radial-gradient(ellipse 55% 40% at 15% 85%, rgba(6, 182, 212, 0.08), transparent 60%);
+    radial-gradient(ellipse 70% 42% at 50% -12%, rgba(0, 240, 255, 0.12), transparent 64%),
+    radial-gradient(ellipse 46% 36% at 88% 12%, rgba(59, 130, 246, 0.09), transparent 58%),
+    radial-gradient(ellipse 50% 38% at 12% 88%, rgba(6, 182, 212, 0.06), transparent 60%);
 }
 
 .kyros-canvas-midnight {
-  background-color: #02040a;
+  background-color: #020409;
   background-image:
-    radial-gradient(ellipse 65% 40% at 50% -10%, rgba(56, 189, 248, 0.1), transparent 65%);
+    radial-gradient(ellipse 65% 40% at 50% -10%, rgba(0, 240, 255, 0.08), transparent 65%);
 }
 
-/* Single-elevation translucent glass surface */
+/* Single-elevation obsidian glass surface */
 .kyros-panel {
-  background: linear-gradient(155deg, rgba(16, 26, 52, 0.82) 0%, rgba(9, 15, 32, 0.88) 100%);
-  border: 1px solid rgba(56, 189, 248, 0.15);
+  background: linear-gradient(160deg, rgba(11, 19, 36, 0.86) 0%, rgba(5, 10, 22, 0.92) 100%);
+  border: 1px solid rgba(0, 240, 255, 0.14);
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.04);
   backdrop-filter: blur(14px);
 }
 
 .kyros-panel-subtle {
-  background: rgba(11, 19, 39, 0.64);
+  background: rgba(8, 15, 30, 0.72);
   border: 1px solid rgba(148, 163, 184, 0.12);
+}
+
+/* Deep Obsidian JARVIS Voice HUD Surface */
+.kyros-obsidian-hud {
+  background: radial-gradient(circle at 30% 25%, rgba(0, 240, 255, 0.08), transparent 58%),
+    linear-gradient(165deg, rgba(7, 13, 25, 0.94) 0%, rgba(3, 6, 12, 0.98) 100%);
+  border: 1px solid rgba(0, 240, 255, 0.22);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.05),
+    0 16px 40px -18px rgba(0, 240, 255, 0.2);
+}
+
+/* Obsidian Chat Bubbles */
+.kyros-ai-bubble {
+  background: rgba(10, 17, 32, 0.85);
+  border: 1px solid rgba(148, 163, 184, 0.14);
+  border-left: 2px solid #00f0ff;
+}
+
+.kyros-user-bubble {
+  background: rgba(18, 72, 168, 0.45);
+  border: 1px solid rgba(56, 189, 248, 0.28);
+}
+
+/* Hologram Orb CSS Filters & Screen Blend */
+.kyros-orb-screen {
+  mix-blend-mode: screen;
+  transition: opacity 300ms ease, filter 300ms ease, transform 300ms ease;
+}
+
+.kyros-orb-thinking-filter {
+  filter: drop-shadow(0 0 18px #ffb703) hue-rotate(-140deg) saturate(1.4);
+}
+
+.kyros-orb-speaking-filter {
+  filter: drop-shadow(0 0 16px rgba(16, 185, 129, 0.55));
+}
+
+.kyros-orb-listening-filter {
+  filter: drop-shadow(0 0 20px rgba(0, 240, 255, 0.65));
 }
 
 /* KYROS Core Orb lightweight compositor-only animations */
 @keyframes kyros-breathe {
-  0%, 100% { transform: scale(1); opacity: 0.82; }
-  50% { transform: scale(1.045); opacity: 1; }
+  0%, 100% { transform: scale(1); opacity: 0.85; }
+  50% { transform: scale(1.04); opacity: 1; }
 }
 
 @keyframes kyros-spin-slow {
@@ -72,13 +112,18 @@
 }
 
 @keyframes kyros-ripple {
-  0% { transform: scale(0.88); opacity: 0.75; }
-  100% { transform: scale(1.32); opacity: 0; }
+  0% { transform: scale(0.9); opacity: 0.72; }
+  100% { transform: scale(1.26); opacity: 0; }
 }
 
 @keyframes kyros-pulse-ring {
   0%, 100% { transform: scale(1); opacity: 0.6; }
-  50% { transform: scale(1.1); opacity: 1; }
+  50% { transform: scale(1.08); opacity: 1; }
+}
+
+@keyframes kyros-wave-bar {
+  0%, 100% { transform: scaleY(0.35); opacity: 0.55; }
+  50% { transform: scaleY(1); opacity: 1; }
 }
 
 .animate-kyros-breathe {
@@ -102,7 +147,12 @@
 }
 
 .animate-kyros-pulse {
-  animation: kyros-pulse-ring 1.3s ease-in-out infinite;
+  animation: kyros-pulse-ring 1.4s ease-in-out infinite;
+}
+
+.animate-kyros-wave {
+  animation: kyros-wave-bar 1.1s ease-in-out infinite;
+  transform-origin: center;
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -111,7 +161,8 @@
   .animate-kyros-spin-fast,
   .animate-kyros-spin-reverse,
   .animate-kyros-ripple,
-  .animate-kyros-pulse {
+  .animate-kyros-pulse,
+  .animate-kyros-wave {
     animation: none !important;
   }
 }
@@ -121,7 +172,8 @@
 .reduced-motion .animate-kyros-spin-fast,
 .reduced-motion .animate-kyros-spin-reverse,
 .reduced-motion .animate-kyros-ripple,
-.reduced-motion .animate-kyros-pulse {
+.reduced-motion .animate-kyros-pulse,
+.reduced-motion .animate-kyros-wave {
   animation: none !important;
 }
 
@@ -141,5 +193,5 @@
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: rgba(34, 211, 238, 0.45);
+  background: rgba(0, 240, 255, 0.45);
 }

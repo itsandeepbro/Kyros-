@@ -449,24 +449,35 @@ export function createInitialSeedState(now: Date = new Date()): PersistedAppStat
     showRightActivityPanel: true,
     providers: {
       activeProvider: 'gemini',
-      geminiModel: 'gemini-4-hydrogen',
+      geminiModel: 'gemini-3.5-flash-lite',
       ollamaBaseUrl: 'http://127.0.0.1:11434',
       ollamaModel: 'llama3.2',
       ollamaApiMode: 'native',
       openaiBaseUrl: 'https://api.openai.com/v1',
       openaiModel: 'gpt-4o-mini',
       streaming: true,
-      timeoutSeconds: 45,
+      timeoutSeconds: 10,
     },
     hermes: {
       baseUrl: '',
       enabled: false,
       timeoutSeconds: 10,
     },
+    needle3: {
+      baseUrl: 'http://127.0.0.1:8081',
+      enabled: true,
+    },
+    artemis: {
+      baseUrl: '',
+      token: '',
+      enabled: true,
+    },
     voice: {
-      ttsEnabled: false,
+      ttsEnabled: true,
+      wakeWordEnabled: false,
+      micHardDisabled: false,
       language: 'en-IN',
-      speechRate: 1.0,
+      speechRate: 1.05,
     },
   };
 
@@ -547,8 +558,17 @@ export function migrateState(raw: unknown): PersistedAppState {
       ? {
           ...seed.settings,
           ...obj.settings,
-          providers: { ...seed.settings.providers, ...(obj.settings.providers || {}) },
+          providers: {
+            ...seed.settings.providers,
+            ...(obj.settings.providers || {}),
+            geminiModel:
+              !obj.settings.providers?.geminiModel || obj.settings.providers.geminiModel === 'gemini-3.1-flash-lite'
+                ? 'gemini-3.5-flash-lite'
+                : obj.settings.providers.geminiModel,
+          },
           hermes: { ...seed.settings.hermes, ...(obj.settings.hermes || {}) },
+          needle3: { ...seed.settings.needle3, ...(obj.settings.needle3 || {}) },
+          artemis: { ...seed.settings.artemis, ...(obj.settings.artemis || {}) },
           voice: { ...seed.settings.voice, ...(obj.settings.voice || {}) },
         }
       : seed.settings,

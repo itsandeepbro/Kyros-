@@ -10,6 +10,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import { MoreSubHeader } from './MoreHubViews';
+import { PWAInstallButton } from '../components/PWAInstallButton';
 import {
   testProviderCompletion,
   type ProviderEnvStatus,
@@ -27,12 +28,17 @@ interface SettingsViewProps {
   studyProfile: StudyProfile;
   envStatus: ProviderEnvStatus | null;
   hermesStatus: HermesStatus;
+  accessibilityEnabled?: boolean;
   onUpdateSettings: (patch: Partial<AppSettings>) => void;
   onUpdateProviders: (patch: Partial<AppSettings['providers']>) => void;
   onUpdateHermes: (patch: Partial<AppSettings['hermes']>) => void;
+  onUpdateNeedle3?: (patch: Partial<AppSettings['needle3']>) => void;
+  onUpdateArtemis?: (patch: Partial<AppSettings['artemis']>) => void;
   onUpdateVoice: (patch: Partial<AppSettings['voice']>) => void;
   onUpdateStudyProfile: (patch: Partial<StudyProfile>) => void;
   onTestHermes: () => void;
+  onTestArtemis?: () => void;
+  onRequestAccessibility?: () => void;
   onExportBackup: () => void;
   onImportBackup: (jsonText: string) => void;
   onRequestResetWorkspace: () => void;
@@ -44,12 +50,17 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   studyProfile,
   envStatus,
   hermesStatus,
+  accessibilityEnabled = false,
   onUpdateSettings,
   onUpdateProviders,
   onUpdateHermes,
+  onUpdateNeedle3,
+  onUpdateArtemis,
   onUpdateVoice,
   onUpdateStudyProfile,
   onTestHermes,
+  onTestArtemis,
+  onRequestAccessibility,
   onExportBackup,
   onImportBackup,
   onRequestResetWorkspace,
@@ -137,6 +148,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         subtitle="AI providers, Hermes bridge, voice, appearance, security, and local backup"
         onBack={onBack}
       />
+
+      {/* Installable Progressive Web App (PWA) */}
+      <section className="kyros-panel rounded-2xl p-5 space-y-3">
+        <h2 className="font-display text-base font-semibold text-white">App Installation (PWA)</h2>
+        <PWAInstallButton variant="settings" />
+      </section>
 
       {/* Profile & Study Preferences */}
       <section className="kyros-panel rounded-2xl p-5 space-y-4">
@@ -266,8 +283,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 onChange={(e) => onUpdateProviders({ geminiModel: e.target.value })}
                 className="w-full rounded-xl bg-slate-900 border border-slate-700/80 px-3 py-2 text-xs text-white font-mono-tabular"
               >
-                <option value="gemini-4-hydrogen">gemini-4-hydrogen (Fast & Capable)</option>
-                <option value="gemini-3.1-flash-lite">gemini-3.1-flash-lite (Ultra-Light)</option>
+                <option value="gemini-3.5-flash-lite">gemini-3.5-flash-lite (Default · Fastest)</option>
+                <option value="gemini-3.8-flash">gemini-3.8-flash (Fast · Balanced)</option>
+                <option value="gemini-4-hydrogen">gemini-4-hydrogen (Flagship · Low-Thinking)</option>
               </select>
             </div>
             <div className="flex items-end">
@@ -404,6 +422,29 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               />
             </div>
           </div>
+          <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+            <span className="text-slate-400">Presets:</span>
+            {[
+              { label: 'Groq', url: 'https://api.groq.com/openai/v1', model: 'llama-3.3-70b-versatile' },
+              { label: 'NVIDIA NIM', url: 'https://integrate.api.nvidia.com/v1', model: 'meta/llama-3.1-70b-instruct' },
+              { label: 'OpenRouter', url: 'https://openrouter.ai/api/v1', model: 'google/gemini-2.5-flash' },
+            ].map((preset) => (
+              <button
+                key={preset.label}
+                type="button"
+                onClick={() =>
+                  onUpdateProviders({
+                    openaiBaseUrl: preset.url,
+                    openaiModel: preset.model,
+                    activeProvider: 'openai',
+                  })
+                }
+                className="px-2 py-1 rounded-lg bg-slate-900 border border-slate-700/80 text-slate-300 hover:border-cyan-400/50 hover:text-cyan-200 cursor-pointer"
+              >
+                {preset.label}
+              </button>
+            ))}
+          </div>
           {renderTestResult('openai')}
         </div>
       </section>
@@ -473,6 +514,89 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 {cap}: {ok ? 'yes' : 'no'}
               </div>
             ))}
+          </div>
+        </div>
+
+        {/* Compact Bridge & Android Accessibility Controls (Cactus Needle 3 <-> Artemis) */}
+        <div className="pt-4 border-t border-slate-800/80 space-y-3">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <div>
+              <label htmlFor="set-needle3-url" className="block text-[11px] text-slate-400 mb-1">
+                Cactus Needle 3 URL
+              </label>
+              <input
+                id="set-needle3-url"
+                type="url"
+                value={settings.needle3?.baseUrl || 'http://127.0.0.1:8081'}
+                onChange={(e) => onUpdateNeedle3?.({ baseUrl: e.target.value })}
+                placeholder="http://127.0.0.1:8081"
+                className="w-full rounded-xl bg-slate-900 border border-slate-700/80 px-3 py-2 text-xs text-white font-mono-tabular"
+              />
+            </div>
+            <div>
+              <label htmlFor="set-artemis-url" className="block text-[11px] text-slate-400 mb-1">
+                Artemis Endpoint
+              </label>
+              <input
+                id="set-artemis-url"
+                type="url"
+                value={settings.artemis?.baseUrl || ''}
+                onChange={(e) => onUpdateArtemis?.({ baseUrl: e.target.value })}
+                placeholder="http://127.0.0.1:8788"
+                className="w-full rounded-xl bg-slate-900 border border-slate-700/80 px-3 py-2 text-xs text-white font-mono-tabular"
+              />
+            </div>
+            <div>
+              <label htmlFor="set-artemis-token" className="block text-[11px] text-slate-400 mb-1">
+                Artemis Token
+              </label>
+              <input
+                id="set-artemis-token"
+                type="password"
+                value={settings.artemis?.token || ''}
+                onChange={(e) => onUpdateArtemis?.({ token: e.target.value })}
+                placeholder="Optional Bearer token"
+                className="w-full rounded-xl bg-slate-900 border border-slate-700/80 px-3 py-2 text-xs text-white font-mono-tabular"
+              />
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+            <div className="flex flex-wrap items-center gap-3 text-xs text-slate-300">
+              <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={settings.needle3?.enabled ?? true}
+                  onChange={(e) => onUpdateNeedle3?.({ enabled: e.target.checked })}
+                  className="accent-cyan-400"
+                />
+                <span>Needle 3 Local Router</span>
+              </label>
+              <span className="text-slate-600" aria-hidden="true">·</span>
+              <span className="font-mono-tabular text-[11px] text-slate-400">
+                Accessibility: {accessibilityEnabled ? 'Active' : 'Permission Required'}
+              </span>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              {onTestArtemis && (
+                <button
+                  type="button"
+                  onClick={onTestArtemis}
+                  className="min-h-[36px] px-3 rounded-xl bg-slate-900 border border-slate-700 text-xs font-medium text-slate-200 hover:border-cyan-400/50 cursor-pointer"
+                >
+                  Test Artemis
+                </button>
+              )}
+              <button
+                type="button"
+                data-testid="settings-enable-accessibility"
+                onClick={onRequestAccessibility}
+                className="min-h-[36px] px-3.5 rounded-xl bg-cyan-500/15 border border-cyan-400/40 text-xs font-medium text-cyan-200 hover:bg-cyan-500/25 cursor-pointer"
+              >
+                {accessibilityEnabled ? 'Accessibility Service Active' : 'Enable Accessibility Service'}
+              </button>
+            </div>
           </div>
         </div>
       </section>

@@ -10,6 +10,16 @@ import {
   buildStudyCoachContext,
 } from './studyLogic';
 import { createInitialSeedState, serializeBackup, parseBackup } from './persistence';
+import {
+  matchesKyrosWakeWord,
+  extractCompleteSentences,
+  StreamingTTSEngine,
+} from './speechEngine';
+import {
+  buildYouTubeSubscribePlaybook,
+  buildInstagramFollowPlaybook,
+  executeAccessibilityPlaybook,
+} from './accessibilityBridge';
 
 test('commandRouter classifies deterministic direct commands without AI', () => {
   const r1 = routeCommand("Show today's tasks", false);
@@ -102,4 +112,142 @@ test('persistence backup serialization and restoration preserves study state', (
   assert.equal(restored.study.subjects.length, seed.study.subjects.length);
   assert.equal(restored.study.tasks.length, seed.study.tasks.length);
   assert.equal(restored.files.length, seed.files.length);
+  assert.equal(restored.settings.providers.geminiModel, 'gemini-3.5-flash-lite');
 });
+
+test('commandRouter supports /model switching, optimistic local actions, and T2 in-app automation intents', () => {
+  const m1 = routeCommand('/model gemini-3.8-flash', false);
+  assert.equal(m1.route, 'MODEL_SWITCH');
+  assert.equal(m1.intent, 'switch_model');
+  assert.equal(m1.target, 'gemini-3.8-flash');
+
+  const m2 = routeCommand('/model hydrogen', false);
+  assert.equal(m2.route, 'MODEL_SWITCH');
+  assert.equal(m2.target, 'gemini-4-hydrogen');
+
+  const bat = routeCommand('check battery', false);
+  assert.equal(bat.route, 'DIRECT');
+  assert.equal(bat.intent, 'check_battery');
+
+  const timer = routeCommand('set timer 10 minutes', false);
+  assert.equal(timer.route, 'DIRECT');
+  assert.equal(timer.intent, 'set_timer');
+  assert.equal(timer.payload?.seconds, 600);
+
+  const shot = routeCommand('take screenshot', false);
+  assert.equal(shot.route, 'DIRECT');
+  assert.equal(shot.intent, 'take_screenshot');
+
+  const yt = routeCommand('YouTube pe Veritasium subscribe karo', false);
+  assert.equal(yt.route, 'ARTEMIS');
+  assert.equal(yt.riskLevel, 'T2');
+  assert.equal(yt.intent, 'in_app_action');
+  assert.equal(yt.target, 'Veritasium');
+
+  const ig = routeCommand('Instagram pe nasa follow karo', false);
+  assert.equal(ig.route, 'ARTEMIS');
+  assert.equal(ig.riskLevel, 'T2');
+  assert.equal(ig.target, 'nasa');
+});
+
+test('speechEngine matches all Kyros wake-word variants and splits streaming sentences cleanly', () => {
+  for (const variant of ['Kyros', 'Kairos', 'Kairo', 'Chaos', 'Cyrus']) {
+    const res = matchesKyrosWakeWord(`Hey ${variant}, check battery`);
+    assert.equal(res.matched, true);
+    assert.equal(res.command, 'check battery');
+  }
+
+  const nonMatch = matchesKyrosWakeWord('Open study manager');
+  assert.equal(nonMatch.matched, false);
+
+  const split = extractCompleteSentences('Quantum tunneling is fascinating. It lets particles pass barriers! Next');
+  assert.equal(split.sentences.length, 2);
+  assert.equal(split.remainder.trim(), 'Next');
+});
+
+test('accessibilityBridge builds bounded playbooks and falls back cleanly in web runtime', async () => {
+  const ytPlaybook = buildYouTubeSubscribePlaybook('Veritasium');
+  assert.equal(ytPlaybook.steps.length, 5);
+  assert.ok(ytPlaybook.fallbackUrl.includes('Veritasium'));
+
+  const igPlaybook = buildInstagramFollowPlaybook('@nasa');
+  assert.equal(igPlaybook.steps.length, 5);
+  assert.equal(igPlaybook.fallbackUrl, 'https://www.instagram.com/nasa/');
+
+  const webRes = await executeAccessibilityPlaybook(ytPlaybook);
+  assert.equal(webRes.mode, 'web-fallback');
+  assert.equal(webRes.ok, true);
+  assert.ok(webRes.fallbackUrl?.includes('Veritasium'));
+});
+
+test('StreamingTTSEngine fires onSpeakingChange(false) on completion and recovers when TTS stalls', async () => {
+  const prevWindow = (globalThis as Record<string, unknown>).window;
+  const prevUtter = (globalThis as Record<string, unknown>).SpeechSynthesisUtterance;
+
+  class MockUtterance {
+    text: string;
+    lang = 'en-IN';
+    rate = 1;
+    onstart: (() => void) | null = null;
+    onend: (() => void) | null = null;
+    onerror: (() => void) | null = null;
+    constructor(text: string) {
+      this.text = text;
+    }
+  }
+
+  let lastUtter: MockUtterance | null = null;
+  let cancelCount = 0;
+
+  (globalThis as Record<string, unknown>).SpeechSynthesisUtterance = MockUtterance;
+  (globalThis as Record<string, unknown>).window = {
+    speechSynthesis: {
+      speak: (u: MockUtterance) => {
+        lastUtter = u;
+      },
+      cancel: () => {
+        cancelCount += 1;
+      },
+    },
+  };
+
+  try {
+    const events: boolean[] = [];
+    const tts = new StreamingTTSEngine({
+      language: 'en-IN',
+      rate: 1.05,
+      startTimeoutMs: 40,
+      onSpeakingChange: (s) => events.push(s),
+    });
+
+    // Case 1: Normal onstart + onend notifies false cleanly
+    tts.speakNow('Model switched successfully.');
+    assert.equal(tts.isSpeaking(), true);
+    assert.deepEqual(events, [true]);
+    lastUtter!.onstart?.();
+    lastUtter!.onend?.();
+    assert.equal(tts.isSpeaking(), false);
+    assert.deepEqual(events, [true, false]);
+
+    // Case 2: Silent/headless browser never fires onstart or onend -> watchdog recovers
+    tts.speakNow('This utterance stalls in headless Chrome.');
+    assert.equal(tts.isSpeaking(), true);
+    await new Promise((r) => setTimeout(r, 80));
+    assert.equal(tts.isSpeaking(), false);
+    assert.ok(cancelCount >= 1);
+    assert.deepEqual(events, [true, false, true, false]);
+  } finally {
+    if (prevWindow === undefined) {
+      delete (globalThis as Record<string, unknown>).window;
+    } else {
+      (globalThis as Record<string, unknown>).window = prevWindow;
+    }
+    if (prevUtter === undefined) {
+      delete (globalThis as Record<string, unknown>).SpeechSynthesisUtterance;
+    } else {
+      (globalThis as Record<string, unknown>).SpeechSynthesisUtterance = prevUtter;
+    }
+  }
+});
+
+

@@ -8,6 +8,7 @@ export type PrimaryNavTab =
 
 export type MoreSubView =
   | 'hub'
+  | 'agents'
   | 'launcher'
   | 'skills'
   | 'memory'
@@ -31,20 +32,27 @@ export type KyrosCoreState =
   | 'idle'
   | 'listening'
   | 'thinking'
+  | 'speaking'
   | 'executing'
   | 'approval'
   | 'error';
 
 export type AIProviderId = 'gemini' | 'ollama' | 'openai';
 
-export type CommandRouteType = 'DIRECT' | 'AI' | 'HERMES' | 'APPROVAL_REQUIRED';
+export type CommandRouteType =
+  | 'DIRECT'
+  | 'AI'
+  | 'HERMES'
+  | 'ARTEMIS'
+  | 'MODEL_SWITCH'
+  | 'APPROVAL_REQUIRED';
 
 export type RiskLevel = 'T0' | 'T1' | 'T2' | 'T3';
 
 export interface ActiveOperation {
   id: string;
   label: string;
-  kind: 'chat' | 'command' | 'hermes' | 'focus' | 'test';
+  kind: 'chat' | 'command' | 'hermes' | 'artemis' | 'focus' | 'test';
   startedAt: number;
   cancellable: boolean;
 }
@@ -63,7 +71,7 @@ export interface ApprovalRequest {
 
 export interface TaskHistoryEntry {
   id: string;
-  category: 'chat' | 'direct' | 'hermes' | 'file' | 'study' | 'system' | 'error';
+  category: 'chat' | 'direct' | 'hermes' | 'artemis' | 'file' | 'study' | 'system' | 'error';
   title: string;
   detail: string;
   riskLevel: RiskLevel;
@@ -328,8 +336,21 @@ export interface HermesStatus {
 
 export interface VoiceSettings {
   ttsEnabled: boolean;
+  wakeWordEnabled: boolean;
+  micHardDisabled?: boolean;
   language: 'en-IN' | 'en-US' | 'hi-IN';
   speechRate: number;
+}
+
+export interface Needle3Settings {
+  baseUrl: string;
+  enabled: boolean;
+}
+
+export interface ArtemisSettings {
+  baseUrl: string;
+  token: string;
+  enabled: boolean;
 }
 
 export interface AppSettings {
@@ -340,6 +361,8 @@ export interface AppSettings {
   showRightActivityPanel: boolean;
   providers: ProviderSettings;
   hermes: HermesSettings;
+  needle3: Needle3Settings;
+  artemis: ArtemisSettings;
   voice: VoiceSettings;
 }
 

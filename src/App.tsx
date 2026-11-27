@@ -16,6 +16,8 @@ import { GlobalCommandBar } from './components/GlobalCommandBar';
 import { KyrosCoreOrb, getCoreStateLabel } from './components/KyrosCoreOrb';
 import { VoiceOverlay } from './components/VoiceOverlay';
 import { ApprovalModal } from './components/ApprovalModal';
+import { PWAInstallButton } from './components/PWAInstallButton';
+import { OfflineIndicator } from './components/OfflineIndicator';
 import { HomeView } from './views/HomeView';
 import { ChatView } from './views/ChatView';
 import { StudyManagerView } from './views/StudyManagerView';
@@ -31,15 +33,39 @@ import {
 } from './views/MoreHubViews';
 import { SettingsView } from './views/SettingsView';
 import type { FocusTimerState } from './views/study/StudyFocusAndCoach';
-import { ALLOWLISTED_WEB_APPS, routeCommand, type ParsedCommand } from './core/commandRouter';
 import {
+  ALLOWLISTED_WEB_APPS,
+  resolveModelOption,
+  routeCommand,
+  routeCommandWithNeedle3,
+  type ModelQuickOption,
+  type ParsedCommand,
+} from './core/commandRouter';
+import {
+  delegateToArtemis,
   delegateToHermes,
+  discoverArtemis,
   discoverHermesBridge,
   fetchProviderEnvStatus,
   fetchSystemMetrics,
   streamAIChat,
   type ProviderEnvStatus,
 } from './core/aiClient';
+import { StreamingTTSEngine } from './core/speechEngine';
+import {
+  buildGenericScreenPlaybook,
+  buildInstagramFollowPlaybook,
+  buildScreenshotPlaybook,
+  buildWhatsAppSendPlaybook,
+  buildYouTubeSubscribePlaybook,
+  executeAccessibilityPlaybook,
+  isAccessibilityEnabled,
+  openAppByPackage,
+  performGlobalAction,
+  requestAccessibilityPermission,
+  type InAppPlaybook,
+} from './core/accessibilityBridge';
+import { useKyrosVoice } from './hooks/useKyrosVoice';
 import {
   formatBytes,
   readBrowserTelemetry,
@@ -125,7 +151,14 @@ export default function App() {
   const [activeOps, setActiveOps] = useState<ActiveOperation[]>([]);
   const [pendingApprovals, setPendingApprovals] = useState<ApprovalRequest[]>([]);
   const [activeApprovalModal, setActiveApprovalModal] = useState<ApprovalRequest | null>(null);
-  const [bannerNotice, setBannerNotice] = useState<{ title: string; body: string; tone: 'cyan' | 'amber' | 'rose' } | null>(null);
+  const [accessibilityEnabled, setAccessibilityEnabled] = useState(false);
+  const [bannerNotice, setBannerNotice] = useState<{
+    title: string;
+    body: string;
+    tone: 'cyan' | 'amber' | 'rose';
+    linkUrl?: string;
+    linkLabel?: string;
+  } | null>(null);
   const [consoleOutputs, setConsoleOutputs] = useState<
     Array<{ id: string; command: string; output: string; route: string; timestamp: number }>
   >([]);
@@ -141,6 +174,8 @@ export default function App() {
 
   const chatAbortRef = useRef<AbortController | null>(null);
   const isGeneratingRef = useRef(false);
+  const ttsEngineRef = useRef<StreamingTTSEngine | null>(null);
+  const runCommandTextRef = useRef<(text: string) => void>(() => {});
 
   // --- Hydrate from local-first IndexedDB / localStorage ---
   useEffect(() => {
@@ -216,24 +251,54 @@ export default function App() {
     [],
   );
 
-  // --- Helper: Speak Text via Browser TTS ---
-  const speakText = useCallback(
-    (rawText: string) => {
-      if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
-      try {
-        window.speechSynthesis.cancel();
-        const plain = rawText.replace(/[#`*_\[\]()]/g, ' ').replace(/\s+/g, ' ').trim();
-        if (!plain) return;
-        const utter = new SpeechSynthesisUtterance(plain.slice(0, 500));
-        utter.lang = state.settings.voice.language;
-        utter.rate = state.settings.voice.speechRate;
-        window.speechSynthesis.speak(utter);
-      } catch {
-        // ignore speech synthesis restrictions
-      }
-    },
-    [state.settings.voice.language, state.settings.voice.speechRate],
-  );
+  // --- Check Native Android Accessibility Status on Mount ---
+  useEffect(() => {
+    isAccessibilityEnabled()
+      .then((enabled) => setAccessibilityEnabled(enabled))
+      .catch(() => setAccessibilityEnabled(false));
+  }, []);
+
+  // --- Sentence-by-Sentence Streaming TTS Engine ---
+  if (!ttsEngineRef.current) {
+    ttsEngineRef.current = new StreamingTTSEngine({
+      language: state.settings.voice.language,
+      rate: state.settings.voice.speechRate,
+      onSpeakingChange: (speaking) => {
+        setCoreState((prev) => {
+          if (speaking) return 'speaking';
+          return prev === 'speaking' ? 'idle' : prev;
+        });
+      },
+    });
+  }
+
+  useEffect(() => {
+    ttsEngineRef.current?.updateConfig({
+      language: state.settings.voice.language,
+      rate: state.settings.voice.speechRate,
+      onSpeakingChange: (speaking) => {
+        setCoreState((prev) => {
+          if (speaking) return 'speaking';
+          return prev === 'speaking' ? 'idle' : prev;
+        });
+      },
+    });
+  }, [state.settings.voice.language, state.settings.voice.speechRate]);
+
+  useEffect(() => {
+    return () => {
+      ttsEngineRef.current?.stop();
+    };
+  }, []);
+
+  const speakText = useCallback((rawText: string) => {
+    if (!rawText.trim()) return;
+    ttsEngineRef.current?.speakNow(rawText);
+  }, []);
+
+  const stopSpeaking = useCallback(() => {
+    ttsEngineRef.current?.stop();
+  }, []);
 
   // --- Focus Room Tick Loop ---
   useEffect(() => {
@@ -299,10 +364,89 @@ export default function App() {
     return parts.join('\n\n');
   }, [state.settings.memoryEnabled, state.memories, includeStudyContext, state.study]);
 
-  // --- AI Chat Streaming Execution ---
+  // --- Instant /model Switcher Handler ---
+  const handleSwitchModel = useCallback(
+    (option: ModelQuickOption) => {
+      setState((prev) => {
+        const nextProviders = { ...prev.settings.providers };
+        const nextNeedle3 = { ...prev.settings.needle3 };
+
+        if (option.id === 'needle3') {
+          nextNeedle3.enabled = true;
+          nextProviders.activeProvider = 'ollama';
+          nextProviders.ollamaModel = option.model;
+        } else if (option.provider === 'gemini') {
+          nextProviders.activeProvider = 'gemini';
+          nextProviders.geminiModel = option.model;
+        } else if (option.provider === 'ollama') {
+          nextProviders.activeProvider = 'ollama';
+          nextProviders.ollamaModel = prev.settings.providers.ollamaModel || option.model;
+        } else {
+          nextProviders.activeProvider = 'openai';
+          nextProviders.openaiModel = option.model;
+          if (option.baseUrl) nextProviders.openaiBaseUrl = option.baseUrl;
+        }
+
+        return {
+          ...prev,
+          settings: {
+            ...prev.settings,
+            providers: nextProviders,
+            needle3: nextNeedle3,
+          },
+        };
+      });
+
+      const msg = `Active model switched to ${option.label} (${option.model}).`;
+      setBannerNotice({
+        title: 'Model Switched',
+        body: msg,
+        tone: 'cyan',
+      });
+      logHistory({
+        category: 'system',
+        title: `Switched model: ${option.model}`,
+        detail: `${option.provider} · ${option.label}`,
+        riskLevel: 'T0',
+        status: 'success',
+        durationMs: 2,
+      });
+      if (state.settings.voice.ttsEnabled) {
+        speakText(`Model switched to ${option.label}.`);
+      }
+    },
+    [logHistory, speakText, state.settings.voice.ttsEnabled],
+  );
+
+  // --- AI Chat Streaming Execution (Ultra-Fast TTFT + Sentence-by-Sentence Streaming TTS) ---
   const sendChatMessage = useCallback(
     async (userText: string, forceConversationId?: string) => {
-      if (!userText.trim() || isGeneratingRef.current) return;
+      const cleanInput = userText.trim();
+      if (!cleanInput || isGeneratingRef.current) return;
+
+      // Support inline /model and Artemis/in-app commands typed directly in Chat
+      const quickParsed = routeCommand(cleanInput, hermesStatus.connected);
+      if (quickParsed.route === 'MODEL_SWITCH') {
+        const opt =
+          (quickParsed.payload?.option as ModelQuickOption | undefined) ||
+          resolveModelOption(quickParsed.target || '');
+        if (opt) {
+          handleSwitchModel(opt);
+        } else {
+          setBannerNotice({
+            title: 'Model Switcher',
+            body: 'Use /model gemini-3.5-flash-lite, /model gemini-3.8-flash, /model hydrogen, /model needle3, or /model ollama.',
+            tone: 'cyan',
+          });
+        }
+        return;
+      }
+
+      if (quickParsed.route === 'ARTEMIS' || quickParsed.route === 'APPROVAL_REQUIRED') {
+        runCommandTextRef.current(cleanInput);
+        return;
+      }
+
       isGeneratingRef.current = true;
       const startedAt = Date.now();
       const targetConvId = forceConversationId || activeConversationId || state.conversations[0]?.id;
@@ -322,7 +466,7 @@ export default function App() {
         conversations: prev.conversations.map((c) => {
           if (c.id !== targetConvId) return c;
           const nextTitle =
-            c.messages.length <= 1 ? userText.slice(0, 38) + (userText.length > 38 ? '…' : '') : c.title;
+            c.messages.length <= 1 ? cleanInput.slice(0, 38) + (cleanInput.length > 38 ? '…' : '') : c.title;
           return {
             ...c,
             title: nextTitle,
@@ -330,7 +474,7 @@ export default function App() {
             provider,
             messages: [
               ...c.messages,
-              { id: userMsgId, role: 'user', content: userText, timestamp: Date.now() },
+              { id: userMsgId, role: 'user', content: cleanInput, timestamp: Date.now() },
               {
                 id: assistantMsgId,
                 role: 'assistant',
@@ -352,14 +496,23 @@ export default function App() {
         { id: opId, label: `AI Chat (${provider})`, kind: 'chat', startedAt, cancellable: true },
       ]);
 
+      const shouldStreamTts = state.settings.voice.ttsEnabled;
+      if (shouldStreamTts) {
+        ttsEngineRef.current?.startStream();
+      }
+
+      let finalFailed = false;
       try {
         const result = await streamAIChat({
           provider,
           settings: state.settings.providers,
           systemInstruction: buildSystemInstruction(),
-          messages: [...priorMessages, { role: 'user', content: userText }],
+          messages: [...priorMessages, { role: 'user', content: cleanInput }],
           signal: controller.signal,
           onDelta: (chunk) => {
+            if (shouldStreamTts) {
+              ttsEngineRef.current?.pushDelta(chunk);
+            }
             setState((prev) => ({
               ...prev,
               conversations: prev.conversations.map((c) => {
@@ -391,20 +544,24 @@ export default function App() {
           }),
         }));
 
-        if (state.settings.voice.ttsEnabled && result.text) {
-          speakText(result.text);
+        if (shouldStreamTts) {
+          ttsEngineRef.current?.flush();
         }
 
         logHistory({
           category: 'chat',
           title: `AI Chat (${provider}/${result.model})`,
-          detail: userText.slice(0, 90),
+          detail: cleanInput.slice(0, 90),
           riskLevel: 'T0',
           status: 'success',
           durationMs: Date.now() - startedAt,
         });
-        setCoreState('idle');
+        if (!ttsEngineRef.current?.isSpeaking()) {
+          setCoreState('idle');
+        }
       } catch (err) {
+        finalFailed = true;
+        ttsEngineRef.current?.stop();
         const isAbort = err instanceof Error && err.name === 'AbortError';
         const message = isAbort
           ? 'Generation cancelled by user.'
@@ -442,27 +599,45 @@ export default function App() {
         });
         setCoreState(isAbort ? 'idle' : 'error');
         if (!isAbort) {
-          setTimeout(() => setCoreState('idle'), 3500);
+          setTimeout(() => setCoreState('idle'), 3000);
         }
       } finally {
+        // Always guarantee loading state clears so "Processing response..." can NEVER hang
+        setState((prev) => ({
+          ...prev,
+          conversations: prev.conversations.map((c) => {
+            if (c.id !== targetConvId) return c;
+            return {
+              ...c,
+              messages: c.messages.map((m) =>
+                m.id === assistantMsgId && m.streaming ? { ...m, streaming: false } : m,
+              ),
+            };
+          }),
+        }));
         isGeneratingRef.current = false;
         chatAbortRef.current = null;
         setActiveOps((prev) => prev.filter((o) => o.id !== opId));
+        if (!finalFailed && !ttsEngineRef.current?.isSpeaking()) {
+          setCoreState((prev) => (prev === 'thinking' ? 'idle' : prev));
+        }
       }
     },
     [
       activeConversationId,
+      hermesStatus.connected,
       state.conversations,
       state.settings.providers,
       state.settings.voice.ttsEnabled,
       buildSystemInstruction,
+      handleSwitchModel,
       logHistory,
-      speakText,
     ],
   );
 
   const stopGeneration = useCallback(() => {
     chatAbortRef.current?.abort();
+    ttsEngineRef.current?.stop();
   }, []);
 
   // --- Hermes Discovery ---
@@ -484,6 +659,47 @@ export default function App() {
     return res;
   }, [state.settings.hermes.baseUrl, state.settings.hermes.timeoutSeconds, logHistory]);
 
+  // --- Android Accessibility Permission & Artemis Probe ---
+  const handleRequestAccessibility = useCallback(async () => {
+    const res = await requestAccessibilityPermission();
+    const enabledNow = await isAccessibilityEnabled();
+    setAccessibilityEnabled(enabledNow);
+    setBannerNotice({
+      title: enabledNow ? 'Accessibility Active' : 'Android Accessibility Service',
+      body: res.message,
+      tone: enabledNow ? 'cyan' : 'amber',
+    });
+    logHistory({
+      category: 'artemis',
+      title: enabledNow ? 'Accessibility Service verified' : 'Accessibility permission requested',
+      detail: res.message,
+      riskLevel: 'T0',
+      status: 'success',
+      durationMs: 5,
+    });
+  }, [logHistory]);
+
+  const handleTestArtemis = useCallback(async () => {
+    const startedAt = Date.now();
+    const res = await discoverArtemis(
+      state.settings.artemis?.baseUrl || '',
+      state.settings.artemis?.token || undefined,
+    );
+    setBannerNotice({
+      title: res.connected ? 'Artemis Connected' : 'Artemis Standby',
+      body: res.message,
+      tone: res.connected ? 'cyan' : 'amber',
+    });
+    logHistory({
+      category: 'artemis',
+      title: res.connected ? 'Artemis bridge connected' : `Artemis check: ${res.status}`,
+      detail: res.message,
+      riskLevel: 'T0',
+      status: res.connected ? 'success' : 'error',
+      durationMs: Date.now() - startedAt,
+    });
+  }, [state.settings.artemis, logHistory]);
+
   // --- T2 / T3 Approval Queue Helper ---
   const enqueueApproval = useCallback(
     (req: Omit<ApprovalRequest, 'id' | 'createdAt' | 'status'>) => {
@@ -503,7 +719,7 @@ export default function App() {
   );
 
   const handleApproveRequest = useCallback(
-    (id: string) => {
+    async (id: string) => {
       const target =
         pendingApprovals.find((r) => r.id === id) ||
         (activeApprovalModal?.id === id ? activeApprovalModal : null);
@@ -546,9 +762,119 @@ export default function App() {
           body: 'Local study data and settings restored to initial state.',
           tone: 'cyan',
         });
+      } else if (target.action === 'Artemis In-App Automation' && target.payload?.playbook) {
+        const playbook = target.payload.playbook as InAppPlaybook;
+        const opId = uid('op-artemis');
+        setCoreState('executing');
+        setActiveOps((prev) => [
+          ...prev,
+          { id: opId, label: `Artemis: ${playbook.title}`, kind: 'artemis', startedAt, cancellable: false },
+        ]);
+        try {
+          const result = await executeAccessibilityPlaybook(playbook, {
+            artemisBaseUrl: state.settings.artemis?.baseUrl,
+            artemisToken: state.settings.artemis?.token,
+          });
+          setConsoleOutputs((prev) => [
+            {
+              id: uid('cmd'),
+              command: playbook.title,
+              output: result.message,
+              route: `ARTEMIS · ${result.mode}`,
+              timestamp: Date.now(),
+            },
+            ...prev.slice(0, 29),
+          ]);
+          setBannerNotice({
+            title: result.ok ? 'Artemis Automation Ready' : 'Artemis Automation Notice',
+            body: result.message,
+            tone: result.ok ? 'cyan' : 'amber',
+            linkUrl: result.fallbackUrl,
+            linkLabel: result.fallbackLabel,
+          });
+          logHistory({
+            category: 'artemis',
+            title: playbook.title,
+            detail: `${result.mode}: ${result.message}`,
+            riskLevel: 'T2',
+            status: result.ok ? 'success' : 'error',
+            durationMs: Date.now() - startedAt,
+          });
+          if (state.settings.voice.ttsEnabled) {
+            speakText(
+              result.mode === 'native-android' && result.ok
+                ? `Done. ${playbook.title} completed.`
+                : result.message,
+            );
+          }
+        } finally {
+          setActiveOps((prev) => prev.filter((o) => o.id !== opId));
+          if (!ttsEngineRef.current?.isSpeaking()) {
+            setCoreState('idle');
+          }
+        }
+      } else if (target.action === 'Artemis Workflow Delegation' && typeof target.payload?.prompt === 'string') {
+        const prompt = target.payload.prompt;
+        const opId = uid('op-artemis');
+        setCoreState('executing');
+        setActiveOps((prev) => [
+          ...prev,
+          { id: opId, label: 'Artemis Automation Agent', kind: 'artemis', startedAt, cancellable: false },
+        ]);
+        try {
+          const resp = await delegateToArtemis({
+            baseUrl: state.settings.artemis?.baseUrl,
+            token: state.settings.artemis?.token,
+            prompt,
+          });
+          const reply = resp.reply || 'Artemis completed the automation workflow.';
+          setBannerNotice({
+            title: 'Artemis Completed',
+            body: reply.slice(0, 220),
+            tone: 'cyan',
+          });
+          logHistory({
+            category: 'artemis',
+            title: 'Artemis workflow executed',
+            detail: reply.slice(0, 140),
+            riskLevel: 'T2',
+            status: 'success',
+            durationMs: Date.now() - startedAt,
+          });
+          if (state.settings.voice.ttsEnabled) {
+            speakText(reply);
+          }
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : 'Artemis endpoint unreachable.';
+          setBannerNotice({
+            title: 'Artemis Offline',
+            body: `${msg} Configure Artemis Endpoint in Settings > Hermes & Bridge Integration.`,
+            tone: 'amber',
+          });
+          logHistory({
+            category: 'artemis',
+            title: 'Artemis delegation failed',
+            detail: msg,
+            riskLevel: 'T2',
+            status: 'error',
+            durationMs: Date.now() - startedAt,
+          });
+        } finally {
+          setActiveOps((prev) => prev.filter((o) => o.id !== opId));
+          if (!ttsEngineRef.current?.isSpeaking()) {
+            setCoreState('idle');
+          }
+        }
       }
     },
-    [pendingApprovals, activeApprovalModal, logHistory],
+    [
+      pendingApprovals,
+      activeApprovalModal,
+      state.settings.artemis,
+      state.settings.voice.ttsEnabled,
+      logHistory,
+      speakText,
+    ],
   );
 
   const handleDenyRequest = useCallback(
@@ -602,7 +928,7 @@ export default function App() {
     [state.study, logHistory],
   );
 
-  // --- Global Deterministic Command Router Execution ---
+  // --- Global Deterministic + Cactus Needle 3 -> Artemis Command Router Execution ---
   const executeParsedCommand = useCallback(
     async (parsed: ParsedCommand) => {
       const startedAt = Date.now();
@@ -618,6 +944,25 @@ export default function App() {
           ...prev.slice(0, 29),
         ]);
       };
+
+      // Instant /model switcher
+      if (parsed.route === 'MODEL_SWITCH') {
+        const opt =
+          (parsed.payload?.option as ModelQuickOption | undefined) ||
+          resolveModelOption(parsed.target || '');
+        if (opt) {
+          handleSwitchModel(opt);
+          appendConsole(`Switched active model to ${opt.label} (${opt.model}).`);
+        } else {
+          appendConsole('Available models: /model gemini-3.5-flash-lite | gemini-3.8-flash | hydrogen | needle3 | ollama');
+          setBannerNotice({
+            title: 'Model Switcher',
+            body: 'Try /model gemini-3.5-flash-lite, /model gemini-3.8-flash, /model hydrogen, /model needle3, or /model ollama.',
+            tone: 'cyan',
+          });
+        }
+        return;
+      }
 
       // T3 / T2 Gates
       if (parsed.route === 'APPROVAL_REQUIRED') {
@@ -644,6 +989,48 @@ export default function App() {
           appendConsole('Queued for explicit T2 approval.');
           return;
         }
+      }
+
+      // ARTEMIS & In-App Android Accessibility Automation (T2 Approval Gate!)
+      if (parsed.route === 'ARTEMIS') {
+        if (parsed.intent === 'in_app_action') {
+          const actionType = String(parsed.payload?.actionType || 'generic_click');
+          let playbook: InAppPlaybook;
+          if (actionType === 'youtube_subscribe') {
+            playbook = buildYouTubeSubscribePlaybook(String(parsed.payload?.channel || parsed.target || 'YouTube'));
+          } else if (actionType === 'instagram_follow') {
+            playbook = buildInstagramFollowPlaybook(String(parsed.payload?.username || parsed.target || 'instagram'));
+          } else if (actionType === 'whatsapp_send') {
+            playbook = buildWhatsAppSendPlaybook(
+              String(parsed.payload?.recipient || parsed.target || 'Contact'),
+              String(parsed.payload?.message || 'Hello from KYROS'),
+            );
+          } else {
+            playbook = buildGenericScreenPlaybook(parsed.raw, parsed.target);
+          }
+
+          enqueueApproval({
+            title: playbook.title,
+            action: 'Artemis In-App Automation',
+            target: playbook.target,
+            expectedEffect: playbook.expectedEffect,
+            riskLevel: 'T2',
+            payload: { playbook },
+          });
+          appendConsole(`Queued in-app automation "${playbook.title}" for explicit T2 approval.`);
+          return;
+        }
+
+        enqueueApproval({
+          title: `Artemis Automation: ${(parsed.target || parsed.raw).slice(0, 48)}`,
+          action: 'Artemis Workflow Delegation',
+          target: state.settings.artemis?.baseUrl || 'Artemis Agent Bridge',
+          expectedEffect: `Delegates "${parsed.target || parsed.raw}" to Artemis device automation agent.`,
+          riskLevel: 'T2',
+          payload: { prompt: parsed.target || parsed.raw },
+        });
+        appendConsole('Queued Artemis delegation for explicit T2 approval.');
+        return;
       }
 
       // HERMES Delegation
@@ -713,11 +1100,54 @@ export default function App() {
         return;
       }
 
-      // DIRECT Deterministic Execution (Zero LLM latency!)
+      // DIRECT Deterministic Optimistic Execution (<20ms!)
       setCoreState('executing');
       const todayIso = getTodayIso();
 
       switch (parsed.intent) {
+        case 'check_battery': {
+          const telemetry = await readBrowserTelemetry();
+          setBrowserTelemetry(telemetry);
+          const msg =
+            telemetry.batteryLevelPercent !== null
+              ? `Battery is at ${telemetry.batteryLevelPercent}%${telemetry.batteryCharging ? ' (charging)' : ''}.`
+              : 'Battery telemetry is not exposed by this desktop browser runtime.';
+          appendConsole(msg);
+          setBannerNotice({ title: 'Battery Status', body: msg, tone: 'cyan' });
+          if (state.settings.voice.ttsEnabled) speakText(msg);
+          break;
+        }
+        case 'set_timer': {
+          const secs = Math.max(10, Number(parsed.payload?.seconds) || Number(parsed.target) || 300);
+          const minsLabel = secs >= 60 ? `${Math.round(secs / 60)} minute` : `${secs} second`;
+          setFocusTimer({
+            running: true,
+            mode: 'focus',
+            totalSeconds: secs,
+            remainingSeconds: secs,
+            selectedTaskId: '',
+          });
+          const msg = `Started a ${minsLabel} timer in KYROS Focus Room.`;
+          appendConsole(msg);
+          setBannerNotice({ title: 'Timer Active', body: msg, tone: 'cyan' });
+          if (state.settings.voice.ttsEnabled) speakText(msg);
+          break;
+        }
+        case 'take_screenshot': {
+          const shotOk = await performGlobalAction('TAKE_SCREENSHOT');
+          const msg = shotOk
+            ? 'Screenshot captured via Android Accessibility Service.'
+            : buildScreenshotPlaybook().expectedEffect +
+              ' (Native Android APK required for system screenshots.)';
+          appendConsole(msg);
+          setBannerNotice({
+            title: shotOk ? 'Screenshot Captured' : 'Screenshot (APK Required)',
+            body: msg,
+            tone: shotOk ? 'cyan' : 'amber',
+          });
+          if (state.settings.voice.ttsEnabled) speakText(shotOk ? 'Screenshot captured.' : 'System screenshot requires the Android APK.');
+          break;
+        }
         case 'show_tasks': {
           const summary = getTodayStudySummary(state.study, todayIso);
           navigateTo('study', 'planner');
@@ -788,7 +1218,7 @@ export default function App() {
                   telemetry.storageQuotaBytes,
                 )} (${telemetry.storagePercent}%). Workspace holds ${activeFiles.length} files (${formatBytes(
                   fileBytes,
-                )}). Device storage requires an external Android bridge.`
+                )}).`
               : `Workspace holds ${activeFiles.length} local files (${formatBytes(fileBytes)}).`;
           appendConsole(msg);
           setBannerNotice({ title: 'Storage Report', body: msg, tone: 'cyan' });
@@ -813,10 +1243,22 @@ export default function App() {
         case 'open_app': {
           const app = ALLOWLISTED_WEB_APPS.find((a) => a.id === parsed.target);
           if (app) {
-            navigateTo('more', 'launcher');
-            const msg = `${app.name} is verified in the allowlisted App Launcher (${app.url}). Click the verified link to open safely.`;
+            const openedNative = app.packageName ? await openAppByPackage(app.packageName) : false;
+            if (!openedNative) {
+              navigateTo('more', 'launcher');
+            }
+            const msg = openedNative
+              ? `Launched ${app.name} natively via Android Accessibility.`
+              : `${app.name} is ready via verified link (${app.url}).`;
             appendConsole(msg);
-            setBannerNotice({ title: `Ready to open ${app.name}`, body: msg, tone: 'cyan' });
+            setBannerNotice({
+              title: openedNative ? `Opened ${app.name}` : `Open ${app.name}`,
+              body: msg,
+              tone: 'cyan',
+              linkUrl: openedNative ? undefined : app.url,
+              linkLabel: openedNative ? undefined : `Launch ${app.name}`,
+            });
+            if (state.settings.voice.ttsEnabled) speakText(`Opening ${app.name}.`);
           }
           break;
         }
@@ -841,15 +1283,21 @@ export default function App() {
         status: 'success',
         durationMs: Date.now() - startedAt,
       });
-      setTimeout(() => setCoreState('idle'), 280);
+      setTimeout(() => {
+        if (!ttsEngineRef.current?.isSpeaking()) {
+          setCoreState((prev) => (prev === 'executing' ? 'idle' : prev));
+        }
+      }, 260);
     },
     [
       state.study,
       state.files,
       state.settings.hermes,
+      state.settings.artemis,
       state.settings.providers.activeProvider,
       state.settings.voice.ttsEnabled,
       enqueueApproval,
+      handleSwitchModel,
       logHistory,
       navigateTo,
       sendChatMessage,
@@ -859,6 +1307,41 @@ export default function App() {
       sampleTelemetry,
     ],
   );
+
+  // --- Route raw text through Cactus Needle 3 (800ms) -> deterministic JS fallback ---
+  const runCommandText = useCallback(
+    async (text: string) => {
+      const clean = text.trim();
+      if (!clean) return;
+      const parsed = await routeCommandWithNeedle3(clean, {
+        hermesConnected: hermesStatus.connected,
+        needle3Url: state.settings.needle3?.baseUrl,
+        needle3Enabled: state.settings.needle3?.enabled,
+      });
+      await executeParsedCommand(parsed);
+    },
+    [
+      hermesStatus.connected,
+      state.settings.needle3?.baseUrl,
+      state.settings.needle3?.enabled,
+      executeParsedCommand,
+    ],
+  );
+
+  useEffect(() => {
+    runCommandTextRef.current = (text: string) => {
+      void runCommandText(text);
+    };
+  }, [runCommandText]);
+
+  // --- Unified Browser Voice Recognition + Wake-Word Controller ---
+  const voice = useKyrosVoice({
+    voiceSettings: state.settings.voice,
+    isSpeaking: coreState === 'speaking',
+    onCommandCaptured: (cmd) => {
+      void runCommandText(cmd);
+    },
+  });
 
   // --- Cancel Task Ribbon Operation ---
   const handleCancelOperation = (op: ActiveOperation) => {
@@ -1012,7 +1495,8 @@ export default function App() {
           </div>
         </nav>
 
-        <div className="p-3 border-t border-slate-800/80">
+        <div className="p-3 border-t border-slate-800/80 space-y-2">
+          <PWAInstallButton variant="sidebar" />
           <button
             type="button"
             onClick={() => setVoiceOpen(true)}
@@ -1036,80 +1520,113 @@ export default function App() {
           >
             <span className="font-display text-lg font-bold tracking-wider text-white">KYROS</span>
           </button>
-          <button
-            type="button"
-            onClick={() => setVoiceOpen(true)}
-            aria-label="Open Voice Assistant"
-            className="min-h-[40px] min-w-[40px] inline-flex items-center justify-center rounded-xl bg-cyan-500/15 border border-cyan-400/35 text-cyan-200 cursor-pointer"
-          >
-            <Mic className="w-4 h-4" />
-          </button>
+          <div className="flex items-center gap-2">
+            <PWAInstallButton variant="compact" />
+            <button
+              type="button"
+              onClick={() => setVoiceOpen(true)}
+              aria-label="Open Voice Assistant"
+              className="min-h-[40px] min-w-[40px] inline-flex items-center justify-center rounded-xl bg-cyan-500/15 border border-cyan-400/35 text-cyan-200 cursor-pointer"
+            >
+              <Mic className="w-4 h-4" />
+            </button>
+          </div>
         </header>
 
-        {/* Global Command Bar + Running Task Ribbon (sticky on md+ desktop, flows smoothly on mobile) */}
-        <div className="md:sticky md:top-0 z-20 px-4 sm:px-6 pt-3 pb-2 bg-[#050814]/85 backdrop-blur-lg border-b border-slate-800/60 space-y-2">
-          <GlobalCommandBar
-            hermesConnected={hermesStatus.connected}
-            onExecute={executeParsedCommand}
-            onOpenVoice={() => setVoiceOpen(true)}
-            busy={coreState === 'thinking'}
-          />
+        {/* Global Command Bar + Running Task Ribbon (hidden on Chat tab to avoid duplicate search bar) */}
+        {(activeTab !== 'chat' || visibleActiveOps.length > 0 || bannerNotice) && (
+          <div className="md:sticky md:top-0 z-20 px-4 sm:px-6 pt-3 pb-2 bg-[#03060c]/88 backdrop-blur-lg border-b border-slate-800/60 space-y-2">
+            {activeTab !== 'chat' && (
+              <GlobalCommandBar
+                hermesConnected={hermesStatus.connected}
+                activeModelId={
+                  state.settings.providers.activeProvider === 'gemini'
+                    ? state.settings.providers.geminiModel
+                    : state.settings.providers.activeProvider === 'ollama'
+                      ? state.settings.providers.ollamaModel
+                      : state.settings.providers.openaiModel
+                }
+                onExecute={(parsed) => {
+                  if (parsed.route === 'AI') {
+                    void runCommandText(parsed.raw);
+                  } else {
+                    void executeParsedCommand(parsed);
+                  }
+                }}
+                onSelectModel={handleSwitchModel}
+                onOpenVoice={() => setVoiceOpen(true)}
+                busy={coreState === 'thinking'}
+              />
+            )}
 
-          {/* Live Task Ribbon for active operations */}
-          {visibleActiveOps.length > 0 && (
-            <div
-              data-testid="task-ribbon"
-              className="flex flex-wrap items-center gap-2 px-3 py-1.5 rounded-xl bg-cyan-500/10 border border-cyan-400/25 text-xs"
-            >
-              <span className="text-cyan-300 font-medium">Running:</span>
-              {visibleActiveOps.map((op) => (
-                <div
-                  key={op.id}
-                  className="inline-flex items-center gap-2 px-2.5 py-1 rounded-lg bg-slate-950/80 border border-cyan-500/25 text-slate-100"
-                >
-                  <span className="font-mono-tabular">{op.label}</span>
-                  {op.cancellable && (
-                    <button
-                      type="button"
-                      onClick={() => handleCancelOperation(op)}
-                      className="text-rose-300 hover:text-rose-200 font-medium cursor-pointer"
-                      aria-label={`Cancel ${op.label}`}
+            {/* Live Task Ribbon for active operations */}
+            {visibleActiveOps.length > 0 && (
+              <div
+                data-testid="task-ribbon"
+                className="flex flex-wrap items-center gap-2 px-3 py-1.5 rounded-xl bg-cyan-500/10 border border-cyan-400/25 text-xs"
+              >
+                <span className="text-cyan-300 font-medium">Running:</span>
+                {visibleActiveOps.map((op) => (
+                  <div
+                    key={op.id}
+                    className="inline-flex items-center gap-2 px-2.5 py-1 rounded-lg bg-slate-950/80 border border-cyan-500/25 text-slate-100"
+                  >
+                    <span className="font-mono-tabular">{op.label}</span>
+                    {op.cancellable && (
+                      <button
+                        type="button"
+                        onClick={() => handleCancelOperation(op)}
+                        className="text-rose-300 hover:text-rose-200 font-medium cursor-pointer"
+                        aria-label={`Cancel ${op.label}`}
+                      >
+                        Cancel
+                      </button>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {/* Contextual Command Result / Notification Banner */}
+            {bannerNotice && (
+              <div
+                role="status"
+                className={`flex items-start justify-between gap-3 px-3.5 py-2.5 rounded-xl border text-xs ${
+                  bannerNotice.tone === 'rose'
+                    ? 'bg-rose-500/10 border-rose-400/35 text-rose-100'
+                    : bannerNotice.tone === 'amber'
+                      ? 'bg-amber-500/10 border-amber-400/35 text-amber-100'
+                      : 'bg-cyan-500/10 border-cyan-400/30 text-cyan-50'
+                }`}
+              >
+                <div className="min-w-0 flex flex-wrap items-center gap-2">
+                  <div>
+                    <span className="font-semibold mr-2">{bannerNotice.title}:</span>
+                    <span className="text-slate-200">{bannerNotice.body}</span>
+                  </div>
+                  {bannerNotice.linkUrl && (
+                    <a
+                      href={bannerNotice.linkUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center px-2.5 py-1 rounded-lg bg-cyan-500/20 border border-cyan-400/45 text-cyan-200 font-medium hover:bg-cyan-500/30 whitespace-nowrap"
                     >
-                      Cancel
-                    </button>
+                      {bannerNotice.linkLabel || 'Open Verified Link'}
+                    </a>
                   )}
                 </div>
-              ))}
-            </div>
-          )}
-
-          {/* Contextual Command Result / Notification Banner */}
-          {bannerNotice && (
-            <div
-              role="status"
-              className={`flex items-start justify-between gap-3 px-3.5 py-2.5 rounded-xl border text-xs ${
-                bannerNotice.tone === 'rose'
-                  ? 'bg-rose-500/10 border-rose-400/35 text-rose-100'
-                  : bannerNotice.tone === 'amber'
-                    ? 'bg-amber-500/10 border-amber-400/35 text-amber-100'
-                    : 'bg-cyan-500/10 border-cyan-400/30 text-cyan-50'
-              }`}
-            >
-              <div className="min-w-0">
-                <span className="font-semibold mr-2">{bannerNotice.title}:</span>
-                <span className="text-slate-200">{bannerNotice.body}</span>
+                <button
+                  type="button"
+                  onClick={() => setBannerNotice(null)}
+                  aria-label="Dismiss notice"
+                  className="text-slate-400 hover:text-white cursor-pointer shrink-0"
+                >
+                  <X className="w-4 h-4" />
+                </button>
               </div>
-              <button
-                type="button"
-                onClick={() => setBannerNotice(null)}
-                aria-label="Dismiss notice"
-                className="text-slate-400 hover:text-white cursor-pointer shrink-0"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-          )}
-        </div>
+            )}
+          </div>
+        )}
 
         {/* Content + Optional Desktop Right Activity Panel */}
         <div className="flex-1 flex min-w-0">
@@ -1119,6 +1636,9 @@ export default function App() {
                 coreState={coreState}
                 study={state.study}
                 providers={state.settings.providers}
+                voiceSettings={state.settings.voice}
+                voice={voice}
+                accessibilityEnabled={accessibilityEnabled}
                 geminiConfigured={Boolean(envStatus?.gemini.configured)}
                 hermesStatus={hermesStatus}
                 activeOps={visibleActiveOps}
@@ -1128,8 +1648,32 @@ export default function App() {
                 browserTelemetry={browserTelemetry}
                 onNavigate={navigateTo}
                 onStartFocusTask={startFocusForTask}
-                onRunCommand={(txt) => executeParsedCommand(routeCommand(txt, hermesStatus.connected))}
-                onOpenVoice={() => setVoiceOpen(true)}
+                onRunCommand={(txt) => void runCommandText(txt)}
+                onSelectModel={handleSwitchModel}
+                onToggleWakeWord={() =>
+                  setState((prev) => ({
+                    ...prev,
+                    settings: {
+                      ...prev.settings,
+                      voice: {
+                        ...prev.settings.voice,
+                        wakeWordEnabled: !prev.settings.voice.wakeWordEnabled,
+                        micHardDisabled: false,
+                      },
+                    },
+                  }))
+                }
+                onTapToTalk={() => {
+                  if (voice.listening) {
+                    voice.stopListening();
+                  } else if (voice.isSupported) {
+                    voice.startTapToTalk();
+                  } else {
+                    setVoiceOpen(true);
+                  }
+                }}
+                onStopSpeaking={stopSpeaking}
+                onRequestAccessibility={() => void handleRequestAccessibility()}
                 onReviewApproval={(req) => setActiveApprovalModal(req)}
               />
             )}
@@ -1139,6 +1683,7 @@ export default function App() {
                 conversations={state.conversations}
                 activeConversationId={activeConversationId}
                 providers={state.settings.providers}
+                coreState={voice.listening ? 'listening' : coreState}
                 geminiConfigured={Boolean(envStatus?.gemini.configured)}
                 openaiConfigured={Boolean(envStatus?.openai.configured)}
                 isGenerating={coreState === 'thinking'}
@@ -1187,14 +1732,15 @@ export default function App() {
                     },
                   }))
                 }
-                onSendMessage={(content) => sendChatMessage(content)}
+                onSelectModel={handleSwitchModel}
+                onSendMessage={(content) => void sendChatMessage(content)}
                 onStopGeneration={stopGeneration}
                 onRegenerateLast={() => {
                   const conv = state.conversations.find((c) => c.id === activeConversationId);
                   if (!conv) return;
                   const lastUser = [...conv.messages].reverse().find((m) => m.role === 'user');
                   if (!lastUser) return;
-                  sendChatMessage(lastUser.content);
+                  void sendChatMessage(lastUser.content);
                 }}
                 onSpeakText={speakText}
                 onOpenVoice={() => setVoiceOpen(true)}
@@ -1776,6 +2322,7 @@ export default function App() {
                     studyProfile={state.study.profile}
                     envStatus={envStatus}
                     hermesStatus={hermesStatus}
+                    accessibilityEnabled={accessibilityEnabled}
                     onUpdateSettings={(patch) =>
                       setState((prev) => ({ ...prev, settings: { ...prev.settings, ...patch } }))
                     }
@@ -1797,6 +2344,24 @@ export default function App() {
                         },
                       }))
                     }
+                    onUpdateNeedle3={(patch) =>
+                      setState((prev) => ({
+                        ...prev,
+                        settings: {
+                          ...prev.settings,
+                          needle3: { ...prev.settings.needle3, ...patch },
+                        },
+                      }))
+                    }
+                    onUpdateArtemis={(patch) =>
+                      setState((prev) => ({
+                        ...prev,
+                        settings: {
+                          ...prev.settings,
+                          artemis: { ...prev.settings.artemis, ...patch },
+                        },
+                      }))
+                    }
                     onUpdateVoice={(patch) =>
                       setState((prev) => ({
                         ...prev,
@@ -1813,6 +2378,8 @@ export default function App() {
                       }))
                     }
                     onTestHermes={handleDiscoverHermes}
+                    onTestArtemis={() => void handleTestArtemis()}
+                    onRequestAccessibility={() => void handleRequestAccessibility()}
                     onExportBackup={() => {
                       triggerJsonDownload(`kyros-backup-${getTodayIso()}.json`, serializeBackup(state));
                     }}
@@ -1946,6 +2513,8 @@ export default function App() {
       {/* Voice Assistant Overlay */}
       <VoiceOverlay
         open={voiceOpen}
+        coreState={coreState}
+        voice={voice}
         voiceSettings={state.settings.voice}
         onUpdateVoiceSettings={(patch) =>
           setState((prev) => ({
@@ -1954,8 +2523,9 @@ export default function App() {
           }))
         }
         onSubmitTranscript={(text) => {
-          executeParsedCommand(routeCommand(text, hermesStatus.connected));
+          void runCommandText(text);
         }}
+        onStopSpeaking={stopSpeaking}
         onClose={() => setVoiceOpen(false)}
       />
 
@@ -1965,6 +2535,9 @@ export default function App() {
         onApprove={handleApproveRequest}
         onDeny={handleDenyRequest}
       />
+
+      {/* Non-intrusive PWA Offline Connectivity Indicator */}
+      <OfflineIndicator />
     </div>
   );
 }
