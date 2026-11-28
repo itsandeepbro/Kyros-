@@ -8,9 +8,9 @@ import { registerMultiAgentRoutes } from './server/multiAgentRoutes';
 
 const GEMINI_FAST_CHAIN = [
   'gemini-3.5-flash-lite',
+  'gemini-3.1-flash-lite',
   'gemini-3.8-flash',
   'gemini-4-hydrogen',
-  'gemini-3.1-flash-lite',
 ] as const;
 
 function buildGeminiFallbackChain(requested?: string): string[] {
@@ -27,7 +27,7 @@ function buildGeminiFallbackChain(requested?: string): string[] {
 
 function shouldFallbackGeminiError(err: unknown): boolean {
   const msg = err instanceof Error ? err.message : String(err || '');
-  return /\b(429|503|500|504|404|NOT_FOUND|RESOURCE_EXHAUSTED|UNAVAILABLE|OVERLOADED|DEADLINE_EXCEEDED|timeout|aborted)\b/i.test(msg);
+  return /\b(429|503|500|504|404|NOT_FOUND|RESOURCE_EXHAUSTED|UNAVAILABLE|OVERLOADED|DEADLINE_EXCEEDED|timeout|timed\s*out|aborted)\b/i.test(msg);
 }
 
 async function withTimeoutRace<T>(promise: Promise<T>, ms: number, signal?: AbortSignal): Promise<T> {
@@ -278,6 +278,7 @@ app.post('/api/ai/test', async (req, res) => {
       let lastErr: unknown = null;
 
       for (const candidate of candidates) {
+        if (controller.signal.aborted) break;
         try {
           usedModel = candidate;
           const cfg: Record<string, unknown> = {
@@ -286,13 +287,14 @@ app.post('/api/ai/test', async (req, res) => {
           if (candidate === 'gemini-4-hydrogen') {
             cfg.thinkingConfig = { thinkingLevel: ThinkingLevel.LOW };
           }
+          const attemptMs = candidate === 'gemini-4-hydrogen' ? 6000 : 5000;
           const response = await withTimeoutRace(
             ai.models.generateContent({
               model: candidate,
               contents: 'Reply with exactly: KYROS connection verified.',
               config: cfg,
             }),
-            Math.min(10000, timeout),
+            Math.min(attemptMs, Math.max(4000, timeout - (Date.now() - startedAt) - 500)),
             controller.signal,
           );
           reply = (response.text || '').trim();
@@ -480,7 +482,7 @@ app.post('/api/ai/chat', async (req, res) => {
   const provider = payload.provider || 'gemini';
   const messages = Array.isArray(payload.messages) ? payload.messages : [];
   const wantsStream = payload.stream !== false;
-  const timeoutMs = clampTimeout(payload.timeoutMs);
+  const timeoutMs = Math.max(25000, clampTimeout(payload.timeoutMs));
 
   if (messages.length === 0) {
     return res.status(400).json({ error: 'At least one message is required.' });
@@ -488,8 +490,12 @@ app.post('/api/ai/chat', async (req, res) => {
 
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
-  req.on('close', () => {
-    controller.abort();
+  // IMPORTANT: Listen on `res` (not `req`) — in Node 18+/22+ Express, `req.on('close')`
+  // fires as soon as express.json() finishes reading the request body, which would abort every chat request!
+  res.on('close', () => {
+    if (!res.writableEnded) {
+      controller.abort();
+    }
     clearTimeout(timer);
   });
 
@@ -510,7 +516,8 @@ app.post('/api/ai/chat', async (req, res) => {
       }
 
       const candidates = buildGeminiFallbackChain(payload.model);
-      const perAttemptMs = Math.min(10000, timeoutMs);
+      const requestStart = Date.now();
+      const overallBudgetMs = Math.max(25000, timeoutMs);
 
       const contents = messages
         .filter((m) => m.role === 'user' || m.role === 'assistant')
@@ -521,7 +528,7 @@ app.post('/api/ai/chat', async (req, res) => {
 
       const systemInstruction =
         payload.systemInstruction ||
-        'You are KYROS, a calm, concise, ultra-fast personal AI command center assistant inspired by JARVIS. Keep answers crisp and direct. Never fabricate live system metrics, completed actions, or study data.';
+        'You are KYROS, a refined, composed, ultra-fast personal AI assistant inspired by JARVIS. Address the user naturally as "Sir" when fitting, keep replies crisp and conversational for both reading and voice playback, and offer helpful proactive follow-ups. Never fabricate live system metrics, completed actions, or study data.';
 
       if (wantsStream) {
         res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
@@ -534,9 +541,20 @@ app.post('/api/ai/chat', async (req, res) => {
         let usedModel = candidates[0];
         let lastErr: unknown = null;
 
-        for (const candidate of candidates) {
+        for (let idx = 0; idx < candidates.length; idx++) {
+          const candidate = candidates[idx];
           if (controller.signal.aborted) break;
           usedModel = candidate;
+
+          const remainingMs = overallBudgetMs - (Date.now() - requestStart);
+          if (remainingMs < 1500) break;
+
+          // If there are fallback candidates left, fail fast if a model stalls before first token
+          const hasFallback = idx < candidates.length - 1;
+          const firstTokenBudgetMs = hasFallback
+            ? Math.min(candidate === 'gemini-4-hydrogen' ? 5500 : 5000, remainingMs)
+            : Math.min(15000, remainingMs);
+
           try {
             const cfg: Record<string, unknown> = { systemInstruction };
             if (candidate === 'gemini-4-hydrogen') {
@@ -548,18 +566,40 @@ app.post('/api/ai/chat', async (req, res) => {
                 contents,
                 config: cfg,
               }),
-              perAttemptMs,
+              firstTokenBudgetMs,
               controller.signal,
             );
 
-            for await (const chunk of streamResp) {
-              if (controller.signal.aborted) break;
-              const delta = chunk.text || '';
-              if (delta) {
-                fullText += delta;
-                sendSseEvent('delta', { text: delta, model: candidate });
+            // Race the very first chunk too so models that open the stream and then stall
+            // on deep thinking fail over cleanly to a fast model
+            const iterator = streamResp[Symbol.asyncIterator]();
+            const firstStep = await withTimeoutRace(
+              iterator.next(),
+              firstTokenBudgetMs,
+              controller.signal,
+            );
+
+            if (!firstStep.done) {
+              const firstDelta = firstStep.value?.text || '';
+              if (firstDelta) {
+                fullText += firstDelta;
+                sendSseEvent('delta', { text: firstDelta, model: candidate });
+              }
+              while (!controller.signal.aborted) {
+                const nextStep = await withTimeoutRace(
+                  iterator.next(),
+                  15000,
+                  controller.signal,
+                );
+                if (nextStep.done) break;
+                const delta = nextStep.value?.text || '';
+                if (delta) {
+                  fullText += delta;
+                  sendSseEvent('delta', { text: delta, model: candidate });
+                }
               }
             }
+
             if (fullText.length > 0 || controller.signal.aborted) {
               lastErr = null;
               break;
@@ -586,9 +626,18 @@ app.post('/api/ai/chat', async (req, res) => {
         let usedModel = candidates[0];
         let lastErr: unknown = null;
 
-        for (const candidate of candidates) {
+        for (let idx = 0; idx < candidates.length; idx++) {
+          const candidate = candidates[idx];
           if (controller.signal.aborted) break;
           usedModel = candidate;
+
+          const remainingMs = overallBudgetMs - (Date.now() - requestStart);
+          if (remainingMs < 1500) break;
+          const hasFallback = idx < candidates.length - 1;
+          const attemptMs = hasFallback
+            ? Math.min(candidate === 'gemini-4-hydrogen' ? 6000 : 5500, remainingMs)
+            : Math.min(15000, remainingMs);
+
           try {
             const cfg: Record<string, unknown> = { systemInstruction };
             if (candidate === 'gemini-4-hydrogen') {
@@ -600,7 +649,7 @@ app.post('/api/ai/chat', async (req, res) => {
                 contents,
                 config: cfg,
               }),
-              perAttemptMs,
+              attemptMs,
               controller.signal,
             );
             fullText = resp.text || '';
@@ -995,7 +1044,7 @@ async function startServer() {
   if (process.env.NODE_ENV !== 'production') {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: { middlewareMode: true, hmr: false },
       appType: 'spa',
     });
     app.use(vite.middlewares);

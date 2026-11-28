@@ -50,6 +50,7 @@ export interface ProviderTestResult {
 
 export const GEMINI_FAST_FALLBACKS = [
   'gemini-3.5-flash-lite',
+  'gemini-3.1-flash-lite',
   'gemini-3.8-flash',
   'gemini-4-hydrogen',
 ] as const;
@@ -269,8 +270,8 @@ export async function streamAIChat(params: {
         ? settings.openaiBaseUrl
         : undefined;
 
-  // Strict 10s fast timeout per attempt so KYROS never hangs on "Processing response..."
-  const timeoutMs = Math.min(10000, Math.max(4000, (settings.timeoutSeconds || 10) * 1000));
+  // Give server enough headroom to perform fast multi-model failover within a single request
+  const timeoutMs = Math.min(35000, Math.max(20000, (settings.timeoutSeconds || 25) * 1000));
 
   const candidates =
     provider === 'gemini'
@@ -307,7 +308,7 @@ export async function streamAIChat(params: {
         status === 429 ||
         status === 503 ||
         status === 404 ||
-        /429|503|quota|rate|overload|timed out|timeout|unavailable/i.test(msg);
+        /429|503|quota|rate|overload|timed\s*out|timeout|unavailable/i.test(msg);
       if (!retryable || idx === candidates.length - 1) {
         throw err;
       }

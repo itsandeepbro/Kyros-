@@ -1,0 +1,138 @@
+import { getNextRecommendedTask, getTodayIso } from './studyLogic';
+import type { StudyState } from '../types/kyros';
+
+export interface JarvisReplyBundle {
+  spokenText: string;
+  chatMarkdown: string;
+  bannerText: string;
+}
+
+function getLatestStudyTopicHint(study: StudyState): string | null {
+  const latestFocus = study.focusSessions[0]?.taskTitle?.trim();
+  const nextTask = getNextRecommendedTask(study, getTodayIso());
+
+  if (nextTask?.chapterId) {
+    const chapter = study.chapters.find((c) => c.id === nextTask.chapterId);
+    if (chapter?.title) return chapter.title;
+  }
+  if (nextTask?.title) return nextTask.title;
+  if (latestFocus) return latestFocus;
+
+  const firstPendingChapter = study.chapters.find((c) => !c.stages.R || !c.stages.Q);
+  return firstPendingChapter?.title || null;
+}
+
+export function buildJarvisAppOpenReply(params: {
+  appName: string;
+  appId?: string;
+  url: string;
+  searchQuery?: string;
+  openedNative: boolean;
+  study: StudyState;
+}): JarvisReplyBundle {
+  const { appName, appId, url, searchQuery, openedNative, study } = params;
+  const topicHint = getLatestStudyTopicHint(study);
+  const actionVerb = openedNative ? `launching ${appName}` : `opening ${appName}`;
+
+  if (searchQuery) {
+    const spokenText = `Certainly, Sir. I am ${actionVerb} and searching for ${searchQuery} right away. Let me know if you need notes or a summary alongside it.`;
+    const chatMarkdown = [
+      `Certainly, Sir. I am ${actionVerb} and searching for **${searchQuery}** right away. Let me know if you would like notes or a quick summary alongside it.`,
+      '',
+      `[Open ${appName}: "${searchQuery}"](${url})`,
+    ].join('\n');
+    return {
+      spokenText,
+      chatMarkdown,
+      bannerText: `Certainly, Sir. Opening ${appName} for "${searchQuery}".`,
+    };
+  }
+
+  if (appId === 'youtube') {
+    const lectureSearchUrl = topicHint
+      ? `https://www.youtube.com/results?search_query=${encodeURIComponent(`${topicHint} lecture`)}`
+      : null;
+
+    const spokenText = topicHint
+      ? `Certainly, Sir. I am ${actionVerb} for you now. What would you like to see there, or shall I resume a lecture on ${topicHint}?`
+      : `Certainly, Sir. I am ${actionVerb} for you now. What would you like to watch there?`;
+
+    const links = [`[Open YouTube](${url})`];
+    if (topicHint && lectureSearchUrl) {
+      links.push(`[Resume "${topicHint}" Lecture on YouTube](${lectureSearchUrl})`);
+    }
+
+    const chatMarkdown = [
+      topicHint
+        ? `Certainly, Sir. I am ${actionVerb} for you now. What would you like to see there, or shall I resume our previous lecture on **${topicHint}**?`
+        : `Certainly, Sir. I am ${actionVerb} for you now. What would you like to watch there?`,
+      '',
+      links.join(' · '),
+    ].join('\n');
+
+    return {
+      spokenText,
+      chatMarkdown,
+      bannerText: topicHint
+        ? `Certainly, Sir. Opening YouTube — ready to resume ${topicHint} or watch anything you choose.`
+        : 'Certainly, Sir. Opening YouTube now.',
+    };
+  }
+
+  if (appId === 'ncert' || appId === 'khanacademy' || appId === 'wikipedia' || appId === 'desmos') {
+    const spokenText = topicHint
+      ? `Certainly, Sir. I am ${actionVerb} now. Shall we continue with ${topicHint}, or is there another topic you wish to explore?`
+      : `Certainly, Sir. I am ${actionVerb} for you now. What topic shall we look into?`;
+
+    const chatMarkdown = [
+      topicHint
+        ? `Certainly, Sir. I am ${actionVerb} now. Shall we continue with **${topicHint}**, or is there another topic you would like to explore?`
+        : `Certainly, Sir. I am ${actionVerb} for you now. What topic shall we look into?`,
+      '',
+      `[Open ${appName}](${url})`,
+    ].join('\n');
+
+    return {
+      spokenText,
+      chatMarkdown,
+      bannerText: `Certainly, Sir. Opening ${appName}.`,
+    };
+  }
+
+  const spokenText = `Certainly, Sir. I am ${actionVerb} for you now. What would you like to see or accomplish there?`;
+  const chatMarkdown = [
+    `Certainly, Sir. I am ${actionVerb} for you now. What would you like to see or accomplish there?`,
+    '',
+    `[Open ${appName}](${url})`,
+  ].join('\n');
+
+  return {
+    spokenText,
+    chatMarkdown,
+    bannerText: `Certainly, Sir. Opening ${appName}.`,
+  };
+}
+
+export function buildJarvisTimerReply(minutesLabel: string): JarvisReplyBundle {
+  const text = `Certainly, Sir. Your ${minutesLabel} focus timer is now active in the Focus Room. I shall keep track of your progress.`;
+  return {
+    spokenText: text,
+    chatMarkdown: text,
+    bannerText: text,
+  };
+}
+
+export function buildJarvisBatteryReply(
+  batteryLevelPercent: number | null,
+  charging: boolean | null,
+): JarvisReplyBundle {
+  const text =
+    batteryLevelPercent !== null
+      ? `At your service, Sir. Power levels stand at ${batteryLevelPercent}%${charging ? ' and currently charging' : ''}.`
+      : 'At your service, Sir. This browser environment does not expose live battery telemetry directly, though all local KYROS systems are nominal.';
+  return {
+    spokenText: text,
+    chatMarkdown: text,
+    bannerText: text,
+  };
+}

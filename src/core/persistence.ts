@@ -456,7 +456,7 @@ export function createInitialSeedState(now: Date = new Date()): PersistedAppStat
       openaiBaseUrl: 'https://api.openai.com/v1',
       openaiModel: 'gpt-4o-mini',
       streaming: true,
-      timeoutSeconds: 10,
+      timeoutSeconds: 25,
     },
     hermes: {
       baseUrl: '',
@@ -565,6 +565,7 @@ export function migrateState(raw: unknown): PersistedAppState {
               !obj.settings.providers?.geminiModel || obj.settings.providers.geminiModel === 'gemini-3.1-flash-lite'
                 ? 'gemini-3.5-flash-lite'
                 : obj.settings.providers.geminiModel,
+            timeoutSeconds: Math.max(20, Number(obj.settings.providers?.timeoutSeconds) || 25),
           },
           hermes: { ...seed.settings.hermes, ...(obj.settings.hermes || {}) },
           needle3: { ...seed.settings.needle3, ...(obj.settings.needle3 || {}) },

@@ -127,11 +127,20 @@ export const ALLOWLISTED_WEB_APPS: AllowlistedApp[] = [
   {
     id: 'youtube',
     name: 'YouTube',
-    aliases: ['youtube', 'yt'],
+    aliases: ['youtube', 'yt', 'you tube'],
     url: 'https://www.youtube.com',
     packageName: 'com.google.android.youtube',
     category: 'Media',
     description: 'Open YouTube in a browser tab or native Android app',
+  },
+  {
+    id: 'google',
+    name: 'Google',
+    aliases: ['google', 'google search'],
+    url: 'https://www.google.com',
+    packageName: 'com.google.android.googlequicksearchbox',
+    category: 'Tools',
+    description: 'Open Google Search',
   },
   {
     id: 'instagram',
@@ -145,11 +154,135 @@ export const ALLOWLISTED_WEB_APPS: AllowlistedApp[] = [
   {
     id: 'whatsapp',
     name: 'WhatsApp',
-    aliases: ['whatsapp', 'wa'],
+    aliases: ['whatsapp', 'wa', 'whats app'],
     url: 'https://web.whatsapp.com',
     packageName: 'com.whatsapp',
     category: 'Productivity',
     description: 'Open WhatsApp Web or Android app',
+  },
+  {
+    id: 'gmail',
+    name: 'Gmail',
+    aliases: ['gmail', 'google mail', 'email', 'mail'],
+    url: 'https://mail.google.com',
+    packageName: 'com.google.android.gm',
+    category: 'Productivity',
+    description: 'Open Gmail inbox',
+  },
+  {
+    id: 'spotify',
+    name: 'Spotify',
+    aliases: ['spotify'],
+    url: 'https://open.spotify.com',
+    packageName: 'com.spotify.music',
+    category: 'Media',
+    description: 'Stream music and focus playlists on Spotify',
+  },
+  {
+    id: 'chatgpt',
+    name: 'ChatGPT',
+    aliases: ['chatgpt', 'chat gpt', 'openai'],
+    url: 'https://chatgpt.com',
+    category: 'Tools',
+    description: 'Open ChatGPT web portal',
+  },
+  {
+    id: 'github',
+    name: 'GitHub',
+    aliases: ['github', 'git hub', 'git'],
+    url: 'https://github.com',
+    packageName: 'com.github.android',
+    category: 'Tools',
+    description: 'Code repositories and documentation',
+  },
+  {
+    id: 'twitter',
+    name: 'X (Twitter)',
+    aliases: ['twitter', 'x', 'x.com'],
+    url: 'https://x.com',
+    packageName: 'com.twitter.android',
+    category: 'Media',
+    description: 'Open X / Twitter feed',
+  },
+  {
+    id: 'reddit',
+    name: 'Reddit',
+    aliases: ['reddit'],
+    url: 'https://www.reddit.com',
+    packageName: 'com.reddit.frontpage',
+    category: 'Media',
+    description: 'Open Reddit communities',
+  },
+  {
+    id: 'netflix',
+    name: 'Netflix',
+    aliases: ['netflix'],
+    url: 'https://www.netflix.com',
+    packageName: 'com.netflix.mediaclient',
+    category: 'Media',
+    description: 'Open Netflix streaming',
+  },
+  {
+    id: 'amazon',
+    name: 'Amazon',
+    aliases: ['amazon'],
+    url: 'https://www.amazon.in',
+    packageName: 'in.amazon.mShop.android.shopping',
+    category: 'Productivity',
+    description: 'Open Amazon storefront',
+  },
+  {
+    id: 'flipkart',
+    name: 'Flipkart',
+    aliases: ['flipkart'],
+    url: 'https://www.flipkart.com',
+    packageName: 'com.flipkart.android',
+    category: 'Productivity',
+    description: 'Open Flipkart storefront',
+  },
+  {
+    id: 'telegram',
+    name: 'Telegram',
+    aliases: ['telegram', 'tg'],
+    url: 'https://web.telegram.org',
+    packageName: 'org.telegram.messenger',
+    category: 'Productivity',
+    description: 'Open Telegram Web or native app',
+  },
+  {
+    id: 'drive',
+    name: 'Google Drive',
+    aliases: ['google drive', 'drive', 'gdrive'],
+    url: 'https://drive.google.com',
+    packageName: 'com.google.android.apps.docs',
+    category: 'Productivity',
+    description: 'Open Google Drive cloud files',
+  },
+  {
+    id: 'maps',
+    name: 'Google Maps',
+    aliases: ['google maps', 'maps'],
+    url: 'https://maps.google.com',
+    packageName: 'com.google.android.apps.maps',
+    category: 'Tools',
+    description: 'Open Google Maps navigation',
+  },
+  {
+    id: 'notion',
+    name: 'Notion',
+    aliases: ['notion'],
+    url: 'https://www.notion.so',
+    category: 'Productivity',
+    description: 'Open Notion workspace',
+  },
+  {
+    id: 'linkedin',
+    name: 'LinkedIn',
+    aliases: ['linkedin'],
+    url: 'https://www.linkedin.com',
+    packageName: 'com.linkedin.android',
+    category: 'Productivity',
+    description: 'Open LinkedIn network',
   },
   {
     id: 'ncert',
@@ -168,14 +301,6 @@ export const ALLOWLISTED_WEB_APPS: AllowlistedApp[] = [
     description: 'Interactive mathematics and science lessons',
   },
   {
-    id: 'github',
-    name: 'GitHub',
-    aliases: ['github', 'git'],
-    url: 'https://github.com',
-    category: 'Tools',
-    description: 'Code repositories and documentation',
-  },
-  {
     id: 'wikipedia',
     name: 'Wikipedia',
     aliases: ['wikipedia', 'wiki'],
@@ -192,6 +317,39 @@ export const ALLOWLISTED_WEB_APPS: AllowlistedApp[] = [
     description: 'Interactive graphing calculator for Maths',
   },
 ];
+
+function stripConversationalPrefix(text: string): string {
+  return text
+    .replace(
+      /^(?:(?:hey|ok|okay|hi|hello)\s+)?(?:kyros|kairos|kairo|cyrus)?[\s,.:;-]*(?:(?:please|plz|pls|can\s+you|could\s+you|would\s+you|kindly)\s+)*/i,
+      '',
+    )
+    .replace(/\s+(?:please|plz|pls|for\s+me|now|right\s+now|app|website|site)$/i, '')
+    .trim();
+}
+
+function parseSafeWebsiteTarget(requested: string): { name: string; url: string } | null {
+  const cleaned = requested
+    .replace(/^(?:the\s+)?(?:website|site|url|link|page)\s+/i, '')
+    .trim();
+  if (!cleaned || /\s/.test(cleaned)) return null;
+  if (/^(javascript|data|vbscript|file):/i.test(cleaned)) return null;
+
+  const hasProtocol = /^https?:\/\//i.test(cleaned);
+  const looksLikeDomain =
+    /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,}(?:\/[^\s]*)?$/i.test(cleaned);
+  if (!hasProtocol && !looksLikeDomain) return null;
+
+  try {
+    const candidate = hasProtocol ? cleaned : `https://${cleaned}`;
+    const parsed = new URL(candidate);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
+    const hostLabel = parsed.hostname.replace(/^www\./i, '');
+    return { name: hostLabel, url: parsed.toString() };
+  } catch {
+    return null;
+  }
+}
 
 const PRIVILEGED_PATTERNS = [
   /\b(rm\s+-rf|sudo\s+|shutdown|reboot|format\s+disk|mkfs|dd\s+if=|chmod\s+777|kill\s+-9)\b/i,
@@ -615,12 +773,103 @@ export function routeCommand(input: string, hermesConnected: boolean): ParsedCom
     }
   }
 
-  // Direct: Open allowlisted external app (e.g., "Open YouTube", "Open Instagram")
-  const openAppMatch = normalized.match(/^(open|launch)\s+(.+)$/i);
+  // Direct: Search or play directly on YouTube / Google (e.g., "play trigonometry on yt", "search quadratic on youtube")
+  const conversationalClean = stripConversationalPrefix(normalized);
+
+  const ytSearchMatch =
+    conversationalClean.match(/^(?:open\s+(?:youtube|yt)\s+(?:and\s+)?(?:search|play|watch)\s+)(.+)$/i) ||
+    conversationalClean.match(/^(?:search|play|watch)\s+(.+?)\s+(?:on|in|pe|par)\s+(?:youtube|yt)$/i);
+  if (ytSearchMatch?.[1]?.trim()) {
+    const query = ytSearchMatch[1].trim();
+    const url = `https://www.youtube.com/results?search_query=${encodeURIComponent(query)}`;
+    return {
+      raw,
+      normalized,
+      route: 'DIRECT',
+      riskLevel: 'T1',
+      intent: 'open_app',
+      target: 'youtube',
+      label: `Search YouTube: ${query}`,
+      routedBy: 'local-js',
+      payload: {
+        appId: 'youtube',
+        appName: 'YouTube',
+        url,
+        searchQuery: query,
+        packageName: 'com.google.android.youtube',
+      },
+    };
+  }
+
+  const googleSearchMatch =
+    conversationalClean.match(/^(?:open\s+google\s+(?:and\s+)?search\s+)(.+)$/i) ||
+    conversationalClean.match(/^(?:search|google)\s+(.+?)(?:\s+(?:on|in)\s+google)?$/i);
+  if (googleSearchMatch?.[1]?.trim() && /^(?:open\s+google|search\s+.+\s+on\s+google|google\s+)/i.test(conversationalClean)) {
+    const query = googleSearchMatch[1].trim();
+    const url = `https://www.google.com/search?q=${encodeURIComponent(query)}`;
+    return {
+      raw,
+      normalized,
+      route: 'DIRECT',
+      riskLevel: 'T1',
+      intent: 'open_app',
+      target: 'google',
+      label: `Search Google: ${query}`,
+      routedBy: 'local-js',
+      payload: {
+        appId: 'google',
+        appName: 'Google',
+        url,
+        searchQuery: query,
+      },
+    };
+  }
+
+  // Direct: Open allowlisted app OR any safe website URL/domain (English + Hinglish "kholo" / "chalu karo")
+  const openAppMatch =
+    conversationalClean.match(/^(?:open|launch|go\s+to|visit|start|browse)\s+(.+)$/i) ||
+    conversationalClean.match(/^(.+?)\s+(?:kholo|khol\s+do|open\s+karo|chalu\s+karo)$/i);
+
   if (openAppMatch) {
-    const requestedName = openAppMatch[2].trim();
+    const requestedName = openAppMatch[1]
+      .replace(/^(?:the\s+)?(?:app|website|site)\s+/i, '')
+      .replace(/\s+(?:app|website|site)$/i, '')
+      .trim();
+
+    // Explicit URLs / domains (e.g., "open openai.com", "open https://docs.github.com") take precedence
+    const customSite = parseSafeWebsiteTarget(requestedName);
+    if (customSite) {
+      const matchedByHost = ALLOWLISTED_WEB_APPS.find((app) => {
+        try {
+          return new URL(app.url).hostname.replace(/^www\./i, '') === customSite.name.toLowerCase();
+        } catch {
+          return false;
+        }
+      });
+      return {
+        raw,
+        normalized,
+        route: 'DIRECT',
+        riskLevel: 'T1',
+        intent: 'open_app',
+        target: matchedByHost?.id || customSite.name,
+        label: `Open ${matchedByHost?.name || customSite.name}`,
+        routedBy: 'local-js',
+        payload: {
+          appId: matchedByHost?.id,
+          appName: matchedByHost?.name || customSite.name,
+          url: customSite.url,
+          packageName: matchedByHost?.packageName,
+        },
+      };
+    }
+
     const matched = ALLOWLISTED_WEB_APPS.find((app) =>
-      app.aliases.some((alias) => requestedName === alias || requestedName.includes(alias)),
+      app.aliases.some(
+        (alias) =>
+          requestedName === alias ||
+          new RegExp(`\\b${alias.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i').test(requestedName),
+      ),
     );
     if (matched) {
       return {
@@ -630,8 +879,14 @@ export function routeCommand(input: string, hermesConnected: boolean): ParsedCom
         riskLevel: 'T1',
         intent: 'open_app',
         target: matched.id,
-        label: `Launch ${matched.name} (verified link)`,
+        label: `Open ${matched.name}`,
         routedBy: 'local-js',
+        payload: {
+          appId: matched.id,
+          appName: matched.name,
+          url: matched.url,
+          packageName: matched.packageName,
+        },
       };
     }
   }

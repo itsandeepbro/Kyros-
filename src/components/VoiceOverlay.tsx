@@ -9,6 +9,7 @@ interface VoiceOverlayProps {
   coreState: KyrosCoreState;
   voice: KyrosVoiceController;
   voiceSettings: VoiceSettings;
+  lastReply?: string;
   onUpdateVoiceSettings: (patch: Partial<VoiceSettings>) => void;
   onSubmitTranscript: (text: string) => void;
   onStopSpeaking: () => void;
@@ -22,6 +23,7 @@ export const VoiceOverlay: React.FC<VoiceOverlayProps> = ({
   coreState,
   voice,
   voiceSettings,
+  lastReply,
   onUpdateVoiceSettings,
   onSubmitTranscript,
   onStopSpeaking,
@@ -156,6 +158,18 @@ export const VoiceOverlay: React.FC<VoiceOverlayProps> = ({
         {voice.errorMessage && (
           <div className="mt-3 w-full rounded-xl bg-rose-500/10 border border-rose-400/30 px-3 py-2 text-xs text-rose-200 text-left">
             {voice.errorMessage}
+          </div>
+        )}
+
+        {lastReply && (
+          <div
+            data-testid="voice-jarvis-reply"
+            className="mt-3 w-full rounded-xl bg-[#0a1120]/90 border-l-2 border-cyan-400 border-y border-r border-cyan-500/20 px-3 py-2.5 text-xs text-slate-100 text-left leading-relaxed max-h-28 overflow-y-auto"
+          >
+            <div className="text-[10px] font-mono-tabular text-cyan-300 mb-0.5 uppercase tracking-wider">
+              KYROS Reply
+            </div>
+            <p>{lastReply}</p>
           </div>
         )}
 

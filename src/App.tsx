@@ -53,6 +53,11 @@ import {
 } from './core/aiClient';
 import { StreamingTTSEngine } from './core/speechEngine';
 import {
+  buildJarvisAppOpenReply,
+  buildJarvisBatteryReply,
+  buildJarvisTimerReply,
+} from './core/jarvisReplies';
+import {
   buildGenericScreenPlaybook,
   buildInstagramFollowPlaybook,
   buildScreenshotPlaybook,
@@ -109,6 +114,29 @@ function uid(prefix: string): string {
   return `${prefix}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
 }
 
+/**
+ * Opens an external http(s) URL in a new browser tab using a standard DOM anchor click
+ * (avoids window.open while still launching cleanly on user-initiated commands).
+ */
+function launchExternalUrl(rawUrl: string): boolean {
+  if (typeof document === 'undefined') return false;
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return false;
+    const anchor = document.createElement('a');
+    anchor.href = parsed.toString();
+    anchor.target = '_blank';
+    anchor.rel = 'noopener noreferrer';
+    anchor.style.display = 'none';
+    document.body.appendChild(anchor);
+    anchor.click();
+    document.body.removeChild(anchor);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 const PRIMARY_NAV: Array<{
   id: PrimaryNavTab;
   label: string;
@@ -159,6 +187,7 @@ export default function App() {
     linkUrl?: string;
     linkLabel?: string;
   } | null>(null);
+  const [lastJarvisReply, setLastJarvisReply] = useState<string>('');
   const [consoleOutputs, setConsoleOutputs] = useState<
     Array<{ id: string; command: string; output: string; route: string; timestamp: number }>
   >([]);
@@ -342,11 +371,13 @@ export default function App() {
     }
   }, []);
 
-  // --- Build System Instruction with Real Study & Memory Context ---
+  // --- Build System Instruction with Authentic JARVIS Persona + Real Study & Memory Context ---
   const buildSystemInstruction = useCallback(() => {
+    const studentName = state.study.profile.studentName || 'Sir';
     const parts: string[] = [
-      'You are KYROS, a calm, confident, concise personal AI operating assistant inspired by JARVIS.',
-      'Be intelligent, precise, and direct. Avoid excessive emojis, fake enthusiasm, or verbose filler.',
+      `You are KYROS, a refined, calm, ultra-fast personal AI assistant inspired by JARVIS, assisting ${studentName}.`,
+      'Speak with composed JARVIS wit and poise: acknowledge requests naturally (e.g., "Certainly, Sir.", "Right away, Sir."), answer clearly and concisely so your replies sound great when spoken aloud via TTS, and when appropriate end with one helpful, proactive follow-up (such as offering to continue a saved study chapter or summarize key points).',
+      'Match the user’s language seamlessly across English, Hindi, and Hinglish while keeping your calm JARVIS persona. Avoid excessive emojis or bloated walls of text.',
       'NEVER claim an action succeeded unless verified. NEVER invent live system stats, test results, or syllabus completion.',
     ];
 
@@ -363,6 +394,41 @@ export default function App() {
 
     return parts.join('\n\n');
   }, [state.settings.memoryEnabled, state.memories, includeStudyContext, state.study]);
+
+  // --- Append a direct command + JARVIS reply to active Chat thread ---
+  const appendChatExchange = useCallback(
+    (userText: string, assistantMarkdown: string, spokenSummary?: string) => {
+      const targetConvId = activeConversationId || state.conversations[0]?.id;
+      const nowTs = Date.now();
+      setLastJarvisReply(spokenSummary || assistantMarkdown);
+      setState((prev) => ({
+        ...prev,
+        conversations: prev.conversations.map((c) => {
+          if (c.id !== targetConvId) return c;
+          const nextTitle =
+            c.messages.length <= 1 ? userText.slice(0, 38) + (userText.length > 38 ? '…' : '') : c.title;
+          return {
+            ...c,
+            title: nextTitle,
+            updatedAt: nowTs,
+            messages: [
+              ...c.messages,
+              { id: uid('msg-u'), role: 'user', content: userText, timestamp: nowTs },
+              {
+                id: uid('msg-a'),
+                role: 'assistant',
+                content: assistantMarkdown,
+                timestamp: nowTs + 1,
+                provider: 'direct',
+                model: 'KYROS JARVIS Core',
+              },
+            ],
+          };
+        }),
+      }));
+    },
+    [activeConversationId, state.conversations],
+  );
 
   // --- Instant /model Switcher Handler ---
   const handleSwitchModel = useCallback(
@@ -442,7 +508,12 @@ export default function App() {
         return;
       }
 
-      if (quickParsed.route === 'ARTEMIS' || quickParsed.route === 'APPROVAL_REQUIRED') {
+      if (
+        quickParsed.route === 'ARTEMIS' ||
+        quickParsed.route === 'APPROVAL_REQUIRED' ||
+        quickParsed.route === 'HERMES' ||
+        (quickParsed.route === 'DIRECT' && quickParsed.intent !== 'system_status')
+      ) {
         runCommandTextRef.current(cleanInput);
         return;
       }
@@ -543,6 +614,10 @@ export default function App() {
             };
           }),
         }));
+
+        if (result.text) {
+          setLastJarvisReply(result.text);
+        }
 
         if (shouldStreamTts) {
           ttsEngineRef.current?.flush();
@@ -1108,18 +1183,19 @@ export default function App() {
         case 'check_battery': {
           const telemetry = await readBrowserTelemetry();
           setBrowserTelemetry(telemetry);
-          const msg =
-            telemetry.batteryLevelPercent !== null
-              ? `Battery is at ${telemetry.batteryLevelPercent}%${telemetry.batteryCharging ? ' (charging)' : ''}.`
-              : 'Battery telemetry is not exposed by this desktop browser runtime.';
-          appendConsole(msg);
-          setBannerNotice({ title: 'Battery Status', body: msg, tone: 'cyan' });
-          if (state.settings.voice.ttsEnabled) speakText(msg);
+          const jarvis = buildJarvisBatteryReply(
+            telemetry.batteryLevelPercent,
+            telemetry.batteryCharging,
+          );
+          appendConsole(jarvis.bannerText);
+          appendChatExchange(parsed.raw, jarvis.chatMarkdown, jarvis.spokenText);
+          setBannerNotice({ title: 'Battery Status', body: jarvis.bannerText, tone: 'cyan' });
+          if (state.settings.voice.ttsEnabled) speakText(jarvis.spokenText);
           break;
         }
         case 'set_timer': {
           const secs = Math.max(10, Number(parsed.payload?.seconds) || Number(parsed.target) || 300);
-          const minsLabel = secs >= 60 ? `${Math.round(secs / 60)} minute` : `${secs} second`;
+          const minsLabel = secs >= 60 ? `${Math.round(secs / 60)}-minute` : `${secs}-second`;
           setFocusTimer({
             running: true,
             mode: 'focus',
@@ -1127,10 +1203,11 @@ export default function App() {
             remainingSeconds: secs,
             selectedTaskId: '',
           });
-          const msg = `Started a ${minsLabel} timer in KYROS Focus Room.`;
-          appendConsole(msg);
-          setBannerNotice({ title: 'Timer Active', body: msg, tone: 'cyan' });
-          if (state.settings.voice.ttsEnabled) speakText(msg);
+          const jarvis = buildJarvisTimerReply(minsLabel);
+          appendConsole(jarvis.bannerText);
+          appendChatExchange(parsed.raw, jarvis.chatMarkdown, jarvis.spokenText);
+          setBannerNotice({ title: 'Timer Active', body: jarvis.bannerText, tone: 'cyan' });
+          if (state.settings.voice.ttsEnabled) speakText(jarvis.spokenText);
           break;
         }
         case 'take_screenshot': {
@@ -1241,24 +1318,52 @@ export default function App() {
           break;
         }
         case 'open_app': {
-          const app = ALLOWLISTED_WEB_APPS.find((a) => a.id === parsed.target);
-          if (app) {
-            const openedNative = app.packageName ? await openAppByPackage(app.packageName) : false;
+          const matchedApp = ALLOWLISTED_WEB_APPS.find((a) => a.id === parsed.target);
+          const targetUrl =
+            (typeof parsed.payload?.url === 'string' && parsed.payload.url) ||
+            matchedApp?.url ||
+            '';
+          const appName =
+            (typeof parsed.payload?.appName === 'string' && parsed.payload.appName) ||
+            matchedApp?.name ||
+            parsed.target ||
+            'Website';
+          const appId =
+            (typeof parsed.payload?.appId === 'string' && parsed.payload.appId) ||
+            matchedApp?.id;
+          const packageName =
+            (typeof parsed.payload?.packageName === 'string' && parsed.payload.packageName) ||
+            matchedApp?.packageName;
+          const searchQuery =
+            typeof parsed.payload?.searchQuery === 'string' ? parsed.payload.searchQuery : undefined;
+
+          if (targetUrl) {
+            const openedNative = !searchQuery && packageName ? await openAppByPackage(packageName) : false;
             if (!openedNative) {
-              navigateTo('more', 'launcher');
+              launchExternalUrl(targetUrl);
             }
-            const msg = openedNative
-              ? `Launched ${app.name} natively via Android Accessibility.`
-              : `${app.name} is ready via verified link (${app.url}).`;
-            appendConsole(msg);
-            setBannerNotice({
-              title: openedNative ? `Opened ${app.name}` : `Open ${app.name}`,
-              body: msg,
-              tone: 'cyan',
-              linkUrl: openedNative ? undefined : app.url,
-              linkLabel: openedNative ? undefined : `Launch ${app.name}`,
+
+            const jarvis = buildJarvisAppOpenReply({
+              appName,
+              appId,
+              url: targetUrl,
+              searchQuery,
+              openedNative,
+              study: state.study,
             });
-            if (state.settings.voice.ttsEnabled) speakText(`Opening ${app.name}.`);
+
+            appendConsole(jarvis.spokenText);
+            appendChatExchange(parsed.raw, jarvis.chatMarkdown, jarvis.spokenText);
+            setBannerNotice({
+              title: `Opening ${appName}`,
+              body: jarvis.bannerText,
+              tone: 'cyan',
+              linkUrl: openedNative ? undefined : targetUrl,
+              linkLabel: openedNative ? undefined : `Open ${appName}`,
+            });
+            if (state.settings.voice.ttsEnabled) {
+              speakText(jarvis.spokenText);
+            }
           }
           break;
         }
@@ -1297,6 +1402,7 @@ export default function App() {
       state.settings.providers.activeProvider,
       state.settings.voice.ttsEnabled,
       enqueueApproval,
+      appendChatExchange,
       handleSwitchModel,
       logHistory,
       navigateTo,
@@ -2516,6 +2622,7 @@ export default function App() {
         coreState={coreState}
         voice={voice}
         voiceSettings={state.settings.voice}
+        lastReply={lastJarvisReply}
         onUpdateVoiceSettings={(patch) =>
           setState((prev) => ({
             ...prev,

@@ -20,6 +20,7 @@ import {
   buildInstagramFollowPlaybook,
   executeAccessibilityPlaybook,
 } from './accessibilityBridge';
+import { buildJarvisAppOpenReply } from './jarvisReplies';
 
 test('commandRouter classifies deterministic direct commands without AI', () => {
   const r1 = routeCommand("Show today's tasks", false);
@@ -249,5 +250,54 @@ test('StreamingTTSEngine fires onSpeakingChange(false) on completion and recover
     }
   }
 });
+
+test('commandRouter opens yt, Hinglish apps, arbitrary safe websites, and YouTube/Google searches', () => {
+  const yt = routeCommand('open yt', false);
+  assert.equal(yt.route, 'DIRECT');
+  assert.equal(yt.intent, 'open_app');
+  assert.equal(yt.target, 'youtube');
+  assert.equal(yt.payload?.url, 'https://www.youtube.com');
+
+  const hinglish = routeCommand('youtube kholo', false);
+  assert.equal(hinglish.route, 'DIRECT');
+  assert.equal(hinglish.intent, 'open_app');
+  assert.equal(hinglish.target, 'youtube');
+
+  const polite = routeCommand('Hey Kyros please open spotify', false);
+  assert.equal(polite.route, 'DIRECT');
+  assert.equal(polite.intent, 'open_app');
+  assert.equal(polite.target, 'spotify');
+
+  const customDomain = routeCommand('open openai.com', false);
+  assert.equal(customDomain.route, 'DIRECT');
+  assert.equal(customDomain.intent, 'open_app');
+  assert.equal(customDomain.payload?.url, 'https://openai.com/');
+
+  const unsafeScheme = routeCommand('open javascript:alert(1)', false);
+  assert.notEqual(unsafeScheme.intent, 'open_app');
+
+  const ytSearch = routeCommand('play quadratic equations on yt', false);
+  assert.equal(ytSearch.route, 'DIRECT');
+  assert.equal(ytSearch.intent, 'open_app');
+  assert.ok(String(ytSearch.payload?.url).includes('youtube.com/results?search_query=quadratic'));
+});
+
+test('buildJarvisAppOpenReply crafts JARVIS-style YouTube reply referencing real study progress', () => {
+  const seed = createInitialSeedState(new Date('2026-11-25T12:00:00Z'));
+  const reply = buildJarvisAppOpenReply({
+    appName: 'YouTube',
+    appId: 'youtube',
+    url: 'https://www.youtube.com',
+    openedNative: false,
+    study: seed.study,
+  });
+
+  assert.match(reply.spokenText, /Certainly, Sir/i);
+  assert.match(reply.spokenText, /opening YouTube/i);
+  assert.match(reply.spokenText, /Quadratic Equations/i);
+  assert.ok(reply.chatMarkdown.includes('https://www.youtube.com'));
+  assert.ok(reply.chatMarkdown.includes('youtube.com/results?search_query='));
+});
+
 
 

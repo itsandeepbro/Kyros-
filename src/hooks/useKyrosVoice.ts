@@ -106,7 +106,18 @@ export function useKyrosVoice(options: UseKyrosVoiceOptions): KyrosVoiceControll
   }, []);
 
   const startAudioMeter = useCallback(async () => {
-    if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia) {
+    if (typeof navigator === 'undefined') return;
+    // On Android Chrome, opening getUserMedia simultaneously with SpeechRecognition steals the
+    // audio focus and causes SpeechRecognition to fail with audio-capture or return empty results.
+    const isAndroid = /Android/i.test(navigator.userAgent || '');
+    if (isAndroid || !navigator.mediaDevices?.getUserMedia) {
+      let phase = 0;
+      const animateSynthetic = () => {
+        phase += 0.14;
+        setMicLevel(0.28 + Math.abs(Math.sin(phase)) * 0.42);
+        rafRef.current = requestAnimationFrame(animateSynthetic);
+      };
+      rafRef.current = requestAnimationFrame(animateSynthetic);
       return;
     }
     if (audioCtxRef.current) return;
