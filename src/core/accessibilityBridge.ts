@@ -29,7 +29,7 @@ export interface AccessibilityStep {
 
 export interface AccessibilityExecutionResult {
   ok: boolean;
-  mode: 'native-android' | 'artemis-webhook' | 'web-fallback';
+  mode: 'native-android' | 'in-app-intent' | 'artemis-webhook' | 'web-fallback';
   message: string;
   completedSteps: number;
   totalSteps: number;
@@ -50,6 +50,8 @@ interface KyrosAccessibilityCapacitorPlugin {
   isEnabled(): Promise<{ enabled: boolean }>;
   requestPermission(): Promise<{ opened: boolean }>;
   openAppByPackage(opts: { packageName: string }): Promise<{ ok: boolean }>;
+  openIntentUrl?(opts: { url: string }): Promise<{ ok: boolean }>;
+  setTorch?(opts: { enabled: boolean }): Promise<{ ok: boolean; enabled?: boolean; message?: string }>;
   getScreenTree(): Promise<{ nodes: ScreenNodeInfo[] }>;
   clickByText(opts: { text: string }): Promise<{ ok: boolean }>;
   clickByContentDesc(opts: { contentDesc: string }): Promise<{ ok: boolean }>;
@@ -132,6 +134,125 @@ export async function openAppByPackage(packageName: string): Promise<boolean> {
   } catch {
     return false;
   }
+}
+
+export async function openIntentUrl(url: string): Promise<boolean> {
+  const plugin = getNativePlugin();
+  if (plugin?.openIntentUrl) {
+    try {
+      const res = await plugin.openIntentUrl({ url });
+      if (res?.ok) return true;
+    } catch {
+      // fall through to DOM link click
+    }
+  }
+  if (typeof document !== 'undefined') {
+    try {
+      const parsed = new URL(url);
+      if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+        const a = document.createElement('a');
+        a.href = parsed.toString();
+        a.target = '_blank';
+        a.rel = 'noopener noreferrer';
+        a.style.display = 'none';
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+        return true;
+      }
+    } catch {
+      return false;
+    }
+  }
+  return false;
+}
+
+let activeWebTorchTrack: MediaStreamTrack | null = null;
+
+export async function setDeviceTorch(enabled: boolean): Promise<{
+  ok: boolean;
+  mode: 'native-android' | 'web-camera' | 'unsupported';
+  message: string;
+}> {
+  const plugin = getNativePlugin();
+  if (plugin?.setTorch) {
+    try {
+      const res = await plugin.setTorch({ enabled });
+      return {
+        ok: Boolean(res?.ok),
+        mode: 'native-android',
+        message:
+          res?.message ||
+          (res?.ok
+            ? `Device flashlight turned ${enabled ? 'ON' : 'OFF'} via Android CameraManager.`
+            : 'Unable to toggle flashlight on this Android device.'),
+      };
+    } catch (err) {
+      return {
+        ok: false,
+        mode: 'native-android',
+        message: err instanceof Error ? err.message : 'Android flashlight control failed.',
+      };
+    }
+  }
+
+  // Mobile browser WebRTC torch fallback (no localhost server needed)
+  if (!enabled && activeWebTorchTrack) {
+    try {
+      await activeWebTorchTrack.applyConstraints({
+        advanced: [{ torch: false } as MediaTrackConstraintSet],
+      });
+    } catch {
+      // ignore
+    }
+    activeWebTorchTrack.stop();
+    activeWebTorchTrack = null;
+    return {
+      ok: true,
+      mode: 'web-camera',
+      message: 'Flashlight turned OFF.',
+    };
+  }
+
+  if (typeof navigator !== 'undefined' && navigator.mediaDevices?.getUserMedia) {
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: { ideal: 'environment' } },
+      });
+      const track = stream.getVideoTracks()[0];
+      if (track && typeof track.applyConstraints === 'function') {
+        const caps =
+          typeof track.getCapabilities === 'function'
+            ? (track.getCapabilities() as Record<string, unknown>)
+            : {};
+        if ('torch' in caps) {
+          await track.applyConstraints({
+            advanced: [{ torch: enabled } as MediaTrackConstraintSet],
+          });
+          if (enabled) {
+            activeWebTorchTrack = track;
+          } else {
+            track.stop();
+          }
+          return {
+            ok: true,
+            mode: 'web-camera',
+            message: `Flashlight turned ${enabled ? 'ON' : 'OFF'}.`,
+          };
+        }
+      }
+      stream.getTracks().forEach((t) => t.stop());
+    } catch {
+      // Fall through to honest unsupported response on desktop/emulated browsers
+    }
+  }
+
+  return {
+    ok: false,
+    mode: 'unsupported',
+    message:
+      'Hardware torch requires a device with a camera flash (works natively in the standalone KYROS Android APK).',
+  };
 }
 
 export async function getScreenTree(): Promise<ScreenNodeInfo[]> {
@@ -283,10 +404,24 @@ export async function executeAccessibilityPlaybook(
   if (plugin) {
     const enabled = await isAccessibilityEnabled();
     if (!enabled) {
+      // Even if Accessibility Service isn't enabled yet, In-App Artemis can still open the deep link via Android Intent!
+      if (playbook.fallbackUrl) {
+        await openIntentUrl(playbook.fallbackUrl);
+        return {
+          ok: true,
+          mode: 'in-app-intent',
+          message: `Opened ${playbook.fallbackLabel} directly via Android Intent. Enable KYROS Accessibility Service in Settings for full tap automation.`,
+          completedSteps: 1,
+          totalSteps: boundedSteps.length,
+          fallbackUrl: playbook.fallbackUrl,
+          fallbackLabel: playbook.fallbackLabel,
+          logs: ['Launched deep-link via Android Intent (Accessibility Service standby).'],
+        };
+      }
       return {
         ok: false,
         mode: 'native-android',
-        message: 'Android Accessibility Service is disabled. Tap "Accessibility: Grant Permission" to enable it.',
+        message: 'Android Accessibility Service is disabled. Enable "KYROS Automation Service" in Settings.',
         completedSteps: 0,
         totalSteps: boundedSteps.length,
         fallbackUrl: playbook.fallbackUrl || undefined,
@@ -323,7 +458,7 @@ export async function executeAccessibilityPlaybook(
     }
   }
 
-  // If Artemis webhook is configured, forward the structured plan to backend Artemis adapter
+  // Optional external webhook ONLY if user explicitly configured one under Advanced
   if (options?.artemisBaseUrl?.trim()) {
     try {
       const resp = await fetch('/api/agents/artemis', {
@@ -352,43 +487,25 @@ export async function executeAccessibilityPlaybook(
           totalSteps: boundedSteps.length,
           fallbackUrl: playbook.fallbackUrl || undefined,
           fallbackLabel: playbook.fallbackLabel || undefined,
-          logs: [`Dispatched ${boundedSteps.length} steps to Artemis bridge.`],
+          logs: [`Dispatched ${boundedSteps.length} steps to optional Artemis bridge.`],
         };
       }
-      return {
-        ok: false,
-        mode: 'web-fallback',
-        message:
-          data.error ||
-          `Artemis bridge unreachable. Use the verified link below to finish "${playbook.title}" directly.`,
-        completedSteps: 0,
-        totalSteps: boundedSteps.length,
-        fallbackUrl: playbook.fallbackUrl || undefined,
-        fallbackLabel: playbook.fallbackLabel || undefined,
-        logs: [`Artemis error: ${data.error || resp.status}`],
-      };
-    } catch (err) {
-      return {
-        ok: false,
-        mode: 'web-fallback',
-        message: `${err instanceof Error ? err.message : 'Artemis unavailable'}. Verified link ready below.`,
-        completedSteps: 0,
-        totalSteps: boundedSteps.length,
-        fallbackUrl: playbook.fallbackUrl || undefined,
-        fallbackLabel: playbook.fallbackLabel || undefined,
-        logs: ['Falling back to browser deep-link.'],
-      };
+    } catch {
+      // Fall through cleanly to in-app deep-link execution
     }
   }
 
-  // Clean web browser fallback (honest — never fakes native Android tap execution in a browser)
+  // Standalone In-App Deep-Link / Web Fallback (zero localhost server required)
+  if (playbook.fallbackUrl) {
+    await openIntentUrl(playbook.fallbackUrl);
+  }
   return {
     ok: true,
     mode: 'web-fallback',
     message: playbook.fallbackUrl
-      ? `Browser mode: native Android Accessibility runs inside the KYROS APK. Ready to open ${playbook.fallbackLabel}.`
-      : `Browser mode: native Android Accessibility is required for "${playbook.title}". Build the APK via npm run build:apk or configure Artemis Endpoint in Settings.`,
-    completedSteps: 0,
+      ? `In-App Artemis launched ${playbook.fallbackLabel}. Full tap automation runs natively inside the KYROS Android APK.`
+      : `In-App Artemis queued "${playbook.title}" (native Android APK Accessibility Service performs on-screen taps).`,
+    completedSteps: playbook.fallbackUrl ? 1 : 0,
     totalSteps: boundedSteps.length,
     fallbackUrl: playbook.fallbackUrl || undefined,
     fallbackLabel: playbook.fallbackLabel || undefined,

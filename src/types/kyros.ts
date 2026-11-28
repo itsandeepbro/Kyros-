@@ -345,12 +345,22 @@ export interface VoiceSettings {
 export interface Needle3Settings {
   baseUrl: string;
   enabled: boolean;
+  mode?: 'in-app';
 }
 
 export interface ArtemisSettings {
   baseUrl: string;
   token: string;
   enabled: boolean;
+  mode?: 'in-app';
+  autoApproveSafeActions?: boolean;
+}
+
+export interface ApiKeyVault {
+  gemini: string;
+  openrouter: string;
+  nvidia: string;
+  groq: string;
 }
 
 export interface AppSettings {
@@ -401,4 +411,5 @@ export interface KyrosBackupPayload {
   shortcuts: KyrosShortcut[];
   history: TaskHistoryEntry[];
   settings: AppSettings;
+  apiKeys?: ApiKeyVault;
 }

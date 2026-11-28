@@ -1,7 +1,12 @@
 import React, { useRef, useState } from 'react';
 import {
   CheckCircle2,
+  ChevronDown,
+  Cpu,
   Download,
+  Eye,
+  EyeOff,
+  KeyRound,
   Loader2,
   RefreshCw,
   RotateCcw,
@@ -16,8 +21,11 @@ import {
   type ProviderEnvStatus,
   type ProviderTestResult,
 } from '../core/aiClient';
+import { countConfiguredApiKeys, exportApiKeysJson, parseApiKeysJson } from '../core/apiKeysStore';
+import { KYROS_APP_VERSION } from '../core/appVersion';
 import type {
   AIProviderId,
+  ApiKeyVault,
   AppSettings,
   HermesStatus,
   StudyProfile,
@@ -26,9 +34,12 @@ import type {
 interface SettingsViewProps {
   settings: AppSettings;
   studyProfile: StudyProfile;
+  apiKeys: ApiKeyVault;
   envStatus: ProviderEnvStatus | null;
   hermesStatus: HermesStatus;
   accessibilityEnabled?: boolean;
+  onUpdateApiKeys: (patch: Partial<ApiKeyVault>) => void;
+  onReplaceApiKeys: (keys: ApiKeyVault) => void;
   onUpdateSettings: (patch: Partial<AppSettings>) => void;
   onUpdateProviders: (patch: Partial<AppSettings['providers']>) => void;
   onUpdateHermes: (patch: Partial<AppSettings['hermes']>) => void;
@@ -45,12 +56,47 @@ interface SettingsViewProps {
   onBack: () => void;
 }
 
+const API_KEY_FIELDS: Array<{
+  id: keyof ApiKeyVault;
+  label: string;
+  placeholder: string;
+  hint: string;
+}> = [
+  {
+    id: 'gemini',
+    label: 'Google Gemini API Key',
+    placeholder: 'AIza...',
+    hint: 'Used for Gemini 3.5 Flash Lite, 3.8 Flash, 4 Hydrogen & Maya micro-task planner',
+  },
+  {
+    id: 'openrouter',
+    label: 'OpenRouter API Key',
+    placeholder: 'sk-or-v1-...',
+    hint: 'Used when OpenRouter preset (openrouter.ai) is selected',
+  },
+  {
+    id: 'nvidia',
+    label: 'NVIDIA NIM API Key',
+    placeholder: 'nvapi-...',
+    hint: 'Used when NVIDIA NIM preset (integrate.api.nvidia.com) is selected',
+  },
+  {
+    id: 'groq',
+    label: 'Groq API Key',
+    placeholder: 'gsk_...',
+    hint: 'Used when Groq preset (api.groq.com) is selected',
+  },
+];
+
 export const SettingsView: React.FC<SettingsViewProps> = ({
   settings,
   studyProfile,
+  apiKeys,
   envStatus,
   hermesStatus,
   accessibilityEnabled = false,
+  onUpdateApiKeys,
+  onReplaceApiKeys,
   onUpdateSettings,
   onUpdateProviders,
   onUpdateHermes,
@@ -69,12 +115,23 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [testingProvider, setTestingProvider] = useState<AIProviderId | null>(null);
   const [testResults, setTestResults] = useState<Partial<Record<AIProviderId, ProviderTestResult>>>({});
   const [backupMessage, setBackupMessage] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
+  const [keysMessage, setKeysMessage] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
+  const [revealedKeys, setRevealedKeys] = useState<Record<keyof ApiKeyVault, boolean>>({
+    gemini: false,
+    openrouter: false,
+    nvidia: false,
+    groq: false,
+  });
+
   const importInputRef = useRef<HTMLInputElement>(null);
+  const importKeysInputRef = useRef<HTMLInputElement>(null);
+
+  const configuredKeysCount = countConfiguredApiKeys(apiKeys);
 
   const runProviderTest = async (provider: AIProviderId) => {
     setTestingProvider(provider);
     try {
-      const result = await testProviderCompletion(provider, settings.providers);
+      const result = await testProviderCompletion(provider, settings.providers, apiKeys);
       setTestResults((prev) => ({ ...prev, [provider]: result }));
     } catch (err) {
       setTestResults((prev) => ({
@@ -103,6 +160,40 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       setBackupMessage({
         kind: 'err',
         text: err instanceof Error ? err.message : 'Invalid backup JSON file.',
+      });
+    } finally {
+      e.target.value = '';
+    }
+  };
+
+  const handleExportApiKeys = () => {
+    const json = exportApiKeysJson(apiKeys);
+    const blob = new Blob([json], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `kyros-api-keys-${new Date().toISOString().slice(0, 10)}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+    setKeysMessage({ kind: 'ok', text: 'Exported API keys backup JSON.' });
+  };
+
+  const handleImportApiKeys = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    setKeysMessage(null);
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      const text = await file.text();
+      const restored = parseApiKeysJson(text);
+      onReplaceApiKeys(restored);
+      setKeysMessage({
+        kind: 'ok',
+        text: `Imported ${countConfiguredApiKeys(restored)} API key(s) into local device storage.`,
+      });
+    } catch (err) {
+      setKeysMessage({
+        kind: 'err',
+        text: err instanceof Error ? err.message : 'Invalid API keys JSON file.',
       });
     } finally {
       e.target.value = '';
@@ -144,14 +235,22 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   return (
     <div className="space-y-6">
       <MoreSubHeader
-        title="Settings & Diagnostics"
-        subtitle="AI providers, Hermes bridge, voice, appearance, security, and local backup"
+        title={`Settings & Diagnostics`}
+        subtitle={`KYROS v${KYROS_APP_VERSION} · Standalone API keys, AI providers, in-app engines, voice, and local backup`}
         onBack={onBack}
       />
 
-      {/* Installable Progressive Web App (PWA) */}
+      {/* Build Version & Installable App */}
       <section className="kyros-panel rounded-2xl p-5 space-y-3">
-        <h2 className="font-display text-base font-semibold text-white">App Installation (PWA)</h2>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h2 className="font-display text-base font-semibold text-white">App Build &amp; Installation</h2>
+          <span
+            data-testid="kyros-version-badge"
+            className="text-xs font-mono-tabular text-cyan-300 bg-cyan-500/10 border border-cyan-400/30 rounded-lg px-2.5 py-1"
+          >
+            KYROS v{KYROS_APP_VERSION}
+          </span>
+        </div>
         <PWAInstallButton variant="settings" />
       </section>
 
@@ -214,13 +313,120 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         </div>
       </section>
 
-      {/* AI Providers (Real Chat Completion Tests; Zero Client API Keys) */}
+      {/* In-App API Keys Manager (Standalone localStorage + Capacitor Preferences) */}
+      <section className="kyros-panel rounded-2xl p-5 space-y-4" data-testid="settings-api-keys-section">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <div className="flex items-center gap-2">
+              <KeyRound className="w-4 h-4 text-cyan-400" />
+              <h2 className="font-display text-base font-semibold text-white">API Keys (On-Device Local Storage)</h2>
+            </div>
+            <p className="text-xs text-slate-400 mt-0.5">
+              Saved locally in device storage &amp; Capacitor Preferences for 100% standalone Android APK execution.
+              {configuredKeysCount > 0 ? ` ${configuredKeysCount}/4 keys saved locally.` : ''}
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              data-testid="export-api-keys-btn"
+              onClick={handleExportApiKeys}
+              className="min-h-[34px] px-3 rounded-xl bg-slate-900 border border-slate-700 text-xs font-medium text-slate-200 hover:border-cyan-400/50 inline-flex items-center gap-1.5 cursor-pointer"
+            >
+              <Download className="w-3.5 h-3.5" />
+              <span>Export Keys JSON</span>
+            </button>
+            <button
+              type="button"
+              data-testid="import-api-keys-btn"
+              onClick={() => importKeysInputRef.current?.click()}
+              className="min-h-[34px] px-3 rounded-xl bg-slate-900 border border-slate-700 text-xs font-medium text-slate-200 hover:border-cyan-400/50 inline-flex items-center gap-1.5 cursor-pointer"
+            >
+              <Upload className="w-3.5 h-3.5" />
+              <span>Import Keys JSON</span>
+            </button>
+            <input
+              ref={importKeysInputRef}
+              type="file"
+              accept="application/json"
+              onChange={handleImportApiKeys}
+              className="hidden"
+              aria-label="Import API keys JSON"
+            />
+          </div>
+        </div>
+
+        {keysMessage && (
+          <div
+            className={`rounded-xl px-3 py-2 text-xs border ${
+              keysMessage.kind === 'ok'
+                ? 'bg-emerald-500/10 border-emerald-400/30 text-emerald-200'
+                : 'bg-rose-500/10 border-rose-400/30 text-rose-200'
+            }`}
+          >
+            {keysMessage.text}
+          </div>
+        )}
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          {API_KEY_FIELDS.map((field) => {
+            const val = apiKeys[field.id] || '';
+            const isShown = revealedKeys[field.id];
+            return (
+              <div
+                key={field.id}
+                className="rounded-xl bg-slate-950/70 border border-slate-800/90 p-3.5 space-y-1.5"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <label htmlFor={`set-key-${field.id}`} className="text-xs font-medium text-slate-200">
+                    {field.label}
+                  </label>
+                  <span
+                    className={`text-[10px] font-mono-tabular ${
+                      val ? 'text-emerald-300' : 'text-slate-500'
+                    }`}
+                  >
+                    {val ? 'Saved locally' : 'Not set'}
+                  </span>
+                </div>
+                <div className="relative flex items-center">
+                  <input
+                    id={`set-key-${field.id}`}
+                    data-testid={`apikey-input-${field.id}`}
+                    type={isShown ? 'text' : 'password'}
+                    value={val}
+                    autoComplete="off"
+                    spellCheck={false}
+                    onChange={(e) => onUpdateApiKeys({ [field.id]: e.target.value })}
+                    placeholder={field.placeholder}
+                    className="w-full rounded-xl bg-slate-900 border border-slate-700/80 pl-3 pr-10 py-2 text-xs text-white font-mono-tabular"
+                  />
+                  <button
+                    type="button"
+                    data-testid={`apikey-toggle-${field.id}`}
+                    onClick={() =>
+                      setRevealedKeys((prev) => ({ ...prev, [field.id]: !prev[field.id] }))
+                    }
+                    aria-label={isShown ? `Hide ${field.label}` : `Show ${field.label}`}
+                    className="absolute right-2 p-1.5 text-slate-400 hover:text-cyan-300 cursor-pointer"
+                  >
+                    {isShown ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                  </button>
+                </div>
+                <p className="text-[11px] text-slate-500">{field.hint}</p>
+              </div>
+            );
+          })}
+        </div>
+      </section>
+
+      {/* AI Providers */}
       <section className="kyros-panel rounded-2xl p-5 space-y-5">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
             <h2 className="font-display text-base font-semibold text-white">AI Providers</h2>
             <p className="text-xs text-slate-400">
-              API secrets stay strictly server-side. Connection tests verify actual chat completions, not model lists.
+              Runs standalone with your saved API keys on Android APK or seamlessly in web preview.
             </p>
           </div>
           <div className="flex items-center gap-3 text-xs">
@@ -253,9 +459,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         <div className="rounded-xl bg-slate-950/70 border border-slate-800/90 p-4 space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
-              <h3 className="text-sm font-semibold text-white">Google Gemini (Server-Side SDK)</h3>
+              <h3 className="text-sm font-semibold text-white">Google Gemini</h3>
               <p className="text-xs text-slate-400">
-                {envStatus?.gemini.authSource || 'Managed via server Secrets environment'}
+                {apiKeys.gemini
+                  ? 'Using saved on-device Gemini API key'
+                  : envStatus?.gemini.authSource || 'Add Gemini API key above for standalone mobile use'}
               </p>
             </div>
             <button
@@ -305,81 +513,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           {renderTestResult('gemini')}
         </div>
 
-        {/* Ollama Local Models */}
+        {/* OpenAI-Compatible (OpenRouter / Groq / NVIDIA NIM) */}
         <div className="rounded-xl bg-slate-950/70 border border-slate-800/90 p-4 space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
-              <h3 className="text-sm font-semibold text-white">Ollama Local Models</h3>
+              <h3 className="text-sm font-semibold text-white">OpenRouter / Groq / NVIDIA NIM</h3>
               <p className="text-xs text-slate-400">
-                Supports Native (/api/chat) and OpenAI-compatible (/v1/chat/completions) local endpoints.
-              </p>
-            </div>
-            <button
-              type="button"
-              onClick={() => runProviderTest('ollama')}
-              disabled={testingProvider === 'ollama'}
-              className="min-h-[36px] px-3.5 rounded-xl bg-cyan-500/15 border border-cyan-400/40 text-xs font-medium text-cyan-200 hover:bg-cyan-500/25 inline-flex items-center gap-1.5 cursor-pointer"
-            >
-              {testingProvider === 'ollama' ? (
-                <Loader2 className="w-3.5 h-3.5 animate-spin" />
-              ) : (
-                <RefreshCw className="w-3.5 h-3.5" />
-              )}
-              <span>Test Chat Completion</span>
-            </button>
-          </div>
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-            <div>
-              <label htmlFor="set-ollama-url" className="block text-[11px] text-slate-400 mb-1">
-                Base URL
-              </label>
-              <input
-                id="set-ollama-url"
-                type="url"
-                value={settings.providers.ollamaBaseUrl}
-                onChange={(e) => onUpdateProviders({ ollamaBaseUrl: e.target.value })}
-                className="w-full rounded-xl bg-slate-900 border border-slate-700/80 px-3 py-2 text-xs text-white font-mono-tabular"
-              />
-            </div>
-            <div>
-              <label htmlFor="set-ollama-model" className="block text-[11px] text-slate-400 mb-1">
-                Model Name
-              </label>
-              <input
-                id="set-ollama-model"
-                type="text"
-                value={settings.providers.ollamaModel}
-                onChange={(e) => onUpdateProviders({ ollamaModel: e.target.value })}
-                className="w-full rounded-xl bg-slate-900 border border-slate-700/80 px-3 py-2 text-xs text-white font-mono-tabular"
-              />
-            </div>
-            <div>
-              <label htmlFor="set-ollama-mode" className="block text-[11px] text-slate-400 mb-1">
-                API Format
-              </label>
-              <select
-                id="set-ollama-mode"
-                value={settings.providers.ollamaApiMode}
-                onChange={(e) =>
-                  onUpdateProviders({ ollamaApiMode: e.target.value as 'native' | 'openai-compatible' })
-                }
-                className="w-full rounded-xl bg-slate-900 border border-slate-700/80 px-3 py-2 text-xs text-white"
-              >
-                <option value="native">Native (/api/chat)</option>
-                <option value="openai-compatible">OpenAI (/v1/chat/completions)</option>
-              </select>
-            </div>
-          </div>
-          {renderTestResult('ollama')}
-        </div>
-
-        {/* OpenAI-Compatible */}
-        <div className="rounded-xl bg-slate-950/70 border border-slate-800/90 p-4 space-y-3">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div>
-              <h3 className="text-sm font-semibold text-white">OpenAI-Compatible Provider</h3>
-              <p className="text-xs text-slate-400">
-                {envStatus?.openai.authSource || 'Configure OPENAI_API_KEY in server environment Secrets'}
+                Uses your matching saved API key from the API Keys vault above automatically.
               </p>
             </div>
             <button
@@ -449,156 +589,233 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         </div>
       </section>
 
-      {/* Hermes External Bridge Integration */}
-      <section className="kyros-panel rounded-2xl p-5 space-y-4">
+      {/* In-App Standalone Engines (Needle 3 Offline Router + In-App Artemis + Maya Micro-Tasks) */}
+      <section className="kyros-panel rounded-2xl p-5 space-y-4" data-testid="settings-in-app-engines">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
-            <h2 className="font-display text-base font-semibold text-white">Hermes Agent Integration</h2>
-            <p className="text-xs text-slate-400">
-              Optional non-destructive adapter for an existing external Hermes service. KYROS remains fully useful offline.
+            <div className="flex items-center gap-2">
+              <Cpu className="w-4 h-4 text-cyan-400" />
+              <h2 className="font-display text-base font-semibold text-white">
+                In-App Engines (Standalone · Zero Server)
+              </h2>
+            </div>
+            <p className="text-xs text-slate-400 mt-0.5">
+              Needle 3 Offline Router, In-App Artemis (Intents, Deep Links, Torch &amp; Accessibility), and Maya-style Autonomous Micro-Tasks run natively inside KYROS without Termux or localhost servers.
             </p>
           </div>
           <button
             type="button"
-            onClick={onTestHermes}
-            className="min-h-[38px] px-4 rounded-xl bg-indigo-500/20 border border-indigo-400/40 text-xs font-medium text-indigo-200 hover:bg-indigo-500/30 inline-flex items-center gap-1.5 cursor-pointer"
+            data-testid="settings-enable-accessibility"
+            onClick={onRequestAccessibility}
+            className="min-h-[36px] px-3.5 rounded-xl bg-cyan-500/15 border border-cyan-400/40 text-xs font-medium text-cyan-200 hover:bg-cyan-500/25 cursor-pointer"
           >
-            <RefreshCw className="w-3.5 h-3.5" />
-            <span>Discover Capabilities</span>
+            {accessibilityEnabled ? 'Accessibility Service Active' : 'Enable Accessibility Service'}
           </button>
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-          <div className="sm:col-span-2">
-            <label htmlFor="set-hermes-url" className="block text-[11px] text-slate-400 mb-1">
-              Hermes Bridge URL (e.g. http://127.0.0.1:8787)
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+          <div className="rounded-xl bg-slate-950/70 border border-slate-800/90 p-3.5 space-y-2">
+            <div className="flex items-center justify-between">
+              <span className="font-semibold text-white">Needle 3 Offline Router</span>
+              <span className="font-mono-tabular text-[11px] text-emerald-300">Built-In · In-App</span>
+            </div>
+            <p className="text-slate-400">
+              Instant local matching for apps, YouTube/web search, torch, timers, battery, and multi-step commands.
+            </p>
+            <label className="inline-flex items-center gap-2 text-slate-200 cursor-pointer pt-1">
+              <input
+                type="checkbox"
+                checked={settings.needle3?.enabled ?? true}
+                onChange={(e) => onUpdateNeedle3?.({ enabled: e.target.checked })}
+                className="accent-cyan-400"
+              />
+              <span>Enable Needle 3 In-App Offline Router</span>
             </label>
-            <input
-              id="set-hermes-url"
-              type="url"
-              value={settings.hermes.baseUrl}
-              onChange={(e) => onUpdateHermes({ baseUrl: e.target.value })}
-              placeholder="Leave blank if Hermes is not running locally"
-              className="w-full rounded-xl bg-slate-900 border border-slate-700/80 px-3 py-2 text-xs text-white font-mono-tabular"
-            />
-          </div>
-          <div>
-            <label htmlFor="set-hermes-timeout" className="block text-[11px] text-slate-400 mb-1">
-              Timeout (s)
-            </label>
-            <input
-              id="set-hermes-timeout"
-              type="number"
-              min={3}
-              max={60}
-              value={settings.hermes.timeoutSeconds}
-              onChange={(e) =>
-                onUpdateHermes({ timeoutSeconds: Math.max(3, Math.min(60, Number(e.target.value) || 10)) })
-              }
-              className="w-full rounded-xl bg-slate-900 border border-slate-700/80 px-3 py-2 text-xs text-white font-mono-tabular"
-            />
-          </div>
-        </div>
-
-        <div className="rounded-xl bg-slate-950/75 border border-slate-800/90 p-3.5 text-xs space-y-2">
-          <div className="flex items-center justify-between">
-            <span className="text-slate-400">Connection Status</span>
-            <span className={`font-mono-tabular font-medium ${hermesStatus.connected ? 'text-emerald-300' : 'text-slate-300'}`}>
-              {hermesStatus.status} {hermesStatus.latencyMs > 0 ? `(${hermesStatus.latencyMs}ms)` : ''}
-            </span>
-          </div>
-          <p className="text-slate-400">{hermesStatus.message}</p>
-          <div className="grid grid-cols-3 sm:grid-cols-6 gap-2 pt-2 border-t border-slate-800/80 font-mono-tabular text-[11px]">
-            {Object.entries(hermesStatus.capabilities).map(([cap, ok]) => (
-              <div key={cap} className={ok ? 'text-emerald-300' : 'text-slate-500'}>
-                {cap}: {ok ? 'yes' : 'no'}
-              </div>
-            ))}
-          </div>
-        </div>
-
-        {/* Compact Bridge & Android Accessibility Controls (Cactus Needle 3 <-> Artemis) */}
-        <div className="pt-4 border-t border-slate-800/80 space-y-3">
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-            <div>
-              <label htmlFor="set-needle3-url" className="block text-[11px] text-slate-400 mb-1">
-                Cactus Needle 3 URL
-              </label>
-              <input
-                id="set-needle3-url"
-                type="url"
-                value={settings.needle3?.baseUrl || 'http://127.0.0.1:8081'}
-                onChange={(e) => onUpdateNeedle3?.({ baseUrl: e.target.value })}
-                placeholder="http://127.0.0.1:8081"
-                className="w-full rounded-xl bg-slate-900 border border-slate-700/80 px-3 py-2 text-xs text-white font-mono-tabular"
-              />
-            </div>
-            <div>
-              <label htmlFor="set-artemis-url" className="block text-[11px] text-slate-400 mb-1">
-                Artemis Endpoint
-              </label>
-              <input
-                id="set-artemis-url"
-                type="url"
-                value={settings.artemis?.baseUrl || ''}
-                onChange={(e) => onUpdateArtemis?.({ baseUrl: e.target.value })}
-                placeholder="http://127.0.0.1:8788"
-                className="w-full rounded-xl bg-slate-900 border border-slate-700/80 px-3 py-2 text-xs text-white font-mono-tabular"
-              />
-            </div>
-            <div>
-              <label htmlFor="set-artemis-token" className="block text-[11px] text-slate-400 mb-1">
-                Artemis Token
-              </label>
-              <input
-                id="set-artemis-token"
-                type="password"
-                value={settings.artemis?.token || ''}
-                onChange={(e) => onUpdateArtemis?.({ token: e.target.value })}
-                placeholder="Optional Bearer token"
-                className="w-full rounded-xl bg-slate-900 border border-slate-700/80 px-3 py-2 text-xs text-white font-mono-tabular"
-              />
-            </div>
           </div>
 
-          <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-            <div className="flex flex-wrap items-center gap-3 text-xs text-slate-300">
-              <label className="inline-flex items-center gap-1.5 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={settings.needle3?.enabled ?? true}
-                  onChange={(e) => onUpdateNeedle3?.({ enabled: e.target.checked })}
-                  className="accent-cyan-400"
-                />
-                <span>Needle 3 Local Router</span>
-              </label>
-              <span className="text-slate-600" aria-hidden="true">·</span>
-              <span className="font-mono-tabular text-[11px] text-slate-400">
-                Accessibility: {accessibilityEnabled ? 'Active' : 'Permission Required'}
+          <div className="rounded-xl bg-slate-950/70 border border-slate-800/90 p-3.5 space-y-2">
+            <div className="flex items-center justify-between">
+              <span className="font-semibold text-white">Artemis In-App Automation</span>
+              <span className="font-mono-tabular text-[11px] text-cyan-300">
+                Accessibility: {accessibilityEnabled ? 'Active' : 'Standby'}
               </span>
             </div>
+            <p className="text-slate-400">
+              Executes Android Intents, deep links, Torch, and Accessibility steps directly on-device.
+            </p>
+            <label className="inline-flex items-center gap-2 text-slate-200 cursor-pointer pt-1">
+              <input
+                type="checkbox"
+                data-testid="toggle-auto-approve-safe"
+                checked={settings.artemis?.autoApproveSafeActions !== false}
+                onChange={(e) => onUpdateArtemis?.({ autoApproveSafeActions: e.target.checked })}
+                className="accent-cyan-400"
+              />
+              <span>Auto-run safe actions without T2 popup (Recommended)</span>
+            </label>
+          </div>
+        </div>
 
-            <div className="flex flex-wrap items-center gap-2">
-              {onTestArtemis && (
+        {/* Collapsible Advanced / Optional Termux & External Bridge Section */}
+        <details
+          className="rounded-xl bg-slate-950/60 border border-slate-800/80 p-3.5 group"
+          data-testid="advanced-termux-bridge"
+        >
+          <summary className="flex items-center justify-between cursor-pointer list-none text-xs font-medium text-slate-300 hover:text-white select-none">
+            <span>Advanced / Optional Termux Bridge (Hermes &amp; Ollama)</span>
+            <ChevronDown className="w-4 h-4 text-slate-400 transition-transform group-open:rotate-180" />
+          </summary>
+
+          <div className="mt-4 pt-3 border-t border-slate-800/80 space-y-4">
+            <p className="text-xs text-slate-400">
+              Not required for standalone operation. Configure only if you intentionally run Hermes or Ollama on a local Termux or LAN host.
+            </p>
+
+            {/* Optional Hermes Bridge */}
+            <div className="space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h3 className="text-xs font-semibold text-white">Optional Hermes Bridge</h3>
+                <button
+                  type="button"
+                  onClick={onTestHermes}
+                  className="min-h-[34px] px-3 rounded-xl bg-indigo-500/20 border border-indigo-400/40 text-xs font-medium text-indigo-200 hover:bg-indigo-500/30 inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  <RefreshCw className="w-3.5 h-3.5" />
+                  <span>Discover Capabilities</span>
+                </button>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div className="sm:col-span-2">
+                  <label htmlFor="set-hermes-url" className="block text-[11px] text-slate-400 mb-1">
+                    Hermes Bridge URL (optional)
+                  </label>
+                  <input
+                    id="set-hermes-url"
+                    type="url"
+                    value={settings.hermes.baseUrl}
+                    onChange={(e) => onUpdateHermes({ baseUrl: e.target.value })}
+                    placeholder="Leave blank for 100% standalone mode"
+                    className="w-full rounded-xl bg-slate-900 border border-slate-700/80 px-3 py-2 text-xs text-white font-mono-tabular"
+                  />
+                </div>
+                <div>
+                  <label htmlFor="set-hermes-timeout" className="block text-[11px] text-slate-400 mb-1">
+                    Timeout (s)
+                  </label>
+                  <input
+                    id="set-hermes-timeout"
+                    type="number"
+                    min={3}
+                    max={60}
+                    value={settings.hermes.timeoutSeconds}
+                    onChange={(e) =>
+                      onUpdateHermes({ timeoutSeconds: Math.max(3, Math.min(60, Number(e.target.value) || 10)) })
+                    }
+                    className="w-full rounded-xl bg-slate-900 border border-slate-700/80 px-3 py-2 text-xs text-white font-mono-tabular"
+                  />
+                </div>
+              </div>
+              <div className="rounded-xl bg-slate-900/70 border border-slate-800/80 p-3 text-xs space-y-1">
+                <div className="flex items-center justify-between">
+                  <span className="text-slate-400">Hermes Status</span>
+                  <span className={`font-mono-tabular font-medium ${hermesStatus.connected ? 'text-emerald-300' : 'text-slate-400'}`}>
+                    {hermesStatus.status} {hermesStatus.latencyMs > 0 ? `(${hermesStatus.latencyMs}ms)` : ''}
+                  </span>
+                </div>
+                <p className="text-slate-500">{hermesStatus.message}</p>
+              </div>
+            </div>
+
+            {/* Optional Ollama Local Endpoint */}
+            <div className="pt-3 border-t border-slate-800/80 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h3 className="text-xs font-semibold text-white">Optional Local Ollama Endpoint</h3>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => onUpdateProviders({ activeProvider: 'ollama' })}
+                    className={`min-h-[34px] px-3 rounded-xl border text-xs font-medium cursor-pointer ${
+                      settings.providers.activeProvider === 'ollama'
+                        ? 'bg-cyan-500/20 border-cyan-400/50 text-cyan-200'
+                        : 'bg-slate-900 border-slate-700 text-slate-300'
+                    }`}
+                  >
+                    {settings.providers.activeProvider === 'ollama' ? 'Active' : 'Use Ollama'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => runProviderTest('ollama')}
+                    disabled={testingProvider === 'ollama'}
+                    className="min-h-[34px] px-3 rounded-xl bg-slate-900 border border-slate-700 text-xs font-medium text-slate-200 inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    {testingProvider === 'ollama' ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <RefreshCw className="w-3.5 h-3.5" />
+                    )}
+                    <span>Test Ollama</span>
+                  </button>
+                </div>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div>
+                  <label htmlFor="set-ollama-url" className="block text-[11px] text-slate-400 mb-1">
+                    Ollama Base URL
+                  </label>
+                  <input
+                    id="set-ollama-url"
+                    type="url"
+                    value={settings.providers.ollamaBaseUrl}
+                    onChange={(e) => onUpdateProviders({ ollamaBaseUrl: e.target.value })}
+                    className="w-full rounded-xl bg-slate-900 border border-slate-700/80 px-3 py-2 text-xs text-white font-mono-tabular"
+                  />
+                </div>
+                <div>
+                  <label htmlFor="set-ollama-model" className="block text-[11px] text-slate-400 mb-1">
+                    Model Name
+                  </label>
+                  <input
+                    id="set-ollama-model"
+                    type="text"
+                    value={settings.providers.ollamaModel}
+                    onChange={(e) => onUpdateProviders({ ollamaModel: e.target.value })}
+                    className="w-full rounded-xl bg-slate-900 border border-slate-700/80 px-3 py-2 text-xs text-white font-mono-tabular"
+                  />
+                </div>
+                <div>
+                  <label htmlFor="set-ollama-mode" className="block text-[11px] text-slate-400 mb-1">
+                    API Format
+                  </label>
+                  <select
+                    id="set-ollama-mode"
+                    value={settings.providers.ollamaApiMode}
+                    onChange={(e) =>
+                      onUpdateProviders({ ollamaApiMode: e.target.value as 'native' | 'openai-compatible' })
+                    }
+                    className="w-full rounded-xl bg-slate-900 border border-slate-700/80 px-3 py-2 text-xs text-white"
+                  >
+                    <option value="native">Native (/api/chat)</option>
+                    <option value="openai-compatible">OpenAI (/v1/chat/completions)</option>
+                  </select>
+                </div>
+              </div>
+              {renderTestResult('ollama')}
+            </div>
+
+            {onTestArtemis && (
+              <div className="pt-2 border-t border-slate-800/80 flex items-center justify-between text-xs">
+                <span className="text-slate-400">Verify Built-In In-App Artemis Engine</span>
                 <button
                   type="button"
                   onClick={onTestArtemis}
-                  className="min-h-[36px] px-3 rounded-xl bg-slate-900 border border-slate-700 text-xs font-medium text-slate-200 hover:border-cyan-400/50 cursor-pointer"
+                  className="min-h-[34px] px-3 rounded-xl bg-slate-900 border border-slate-700 text-xs font-medium text-slate-200 hover:border-cyan-400/50 cursor-pointer"
                 >
-                  Test Artemis
+                  Run In-App Diagnostics
                 </button>
-              )}
-              <button
-                type="button"
-                data-testid="settings-enable-accessibility"
-                onClick={onRequestAccessibility}
-                className="min-h-[36px] px-3.5 rounded-xl bg-cyan-500/15 border border-cyan-400/40 text-xs font-medium text-cyan-200 hover:bg-cyan-500/25 cursor-pointer"
-              >
-                {accessibilityEnabled ? 'Accessibility Service Active' : 'Enable Accessibility Service'}
-              </button>
-            </div>
+              </div>
+            )}
           </div>
-        </div>
+        </details>
       </section>
 
       {/* Appearance & Voice */}
@@ -695,7 +912,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           <h2 className="font-display text-base font-semibold">Security, Backup & Restore</h2>
         </div>
         <p className="text-xs text-slate-400">
-          Risk levels enforced: T0 Read-only · T1 Reversible · T2 Explicit approval required · T3 Privileged shell permanently blocked.
+          All chats, memory, study data, and API keys persist locally on-device. Safe actions run smoothly without popups; destructive workspace resets require T2 approval; T3 privileged shell commands are permanently blocked.
         </p>
 
         {backupMessage && (

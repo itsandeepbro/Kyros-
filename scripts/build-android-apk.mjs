@@ -27,6 +27,7 @@ const ROOT = path.resolve(__dirname, '..');
 const args = new Set(process.argv.slice(2));
 const isRelease = args.has('--release');
 const prepareOnly = args.has('--prepare-only');
+const syncNativeOnly = args.has('--sync-native-only');
 const serverUrlRaw = (process.env.KYROS_SERVER_URL || '').trim();
 
 const isWin = process.platform === 'win32';
@@ -111,19 +112,26 @@ function patchAndroidManifest(allowCleartext) {
     '<uses-permission android:name="android.permission.RECORD_AUDIO" />',
     '<uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />',
     '<uses-permission android:name="android.permission.POST_NOTIFICATIONS" />',
+    '<uses-permission android:name="android.permission.CAMERA" />',
   ];
 
   const missingPermissions = requiredPermissions.filter((perm) => !xml.includes(perm));
   if (missingPermissions.length > 0) {
-    const block = `\n    <!-- KYROS PWA & Voice Assistant Permissions -->\n    ${missingPermissions.join('\n    ')}\n`;
+    const block = `\n    <!-- KYROS Standalone Voice, Torch & Notification Permissions -->\n    ${missingPermissions.join('\n    ')}\n`;
     xml = xml.replace('</manifest>', `${block}</manifest>`);
   }
 
-  // Optional hardware feature declaration so devices without microphones can still install KYROS
-  const micFeature =
-    '<uses-feature android:name="android.hardware.microphone" android:required="false" />';
-  if (!xml.includes('android.hardware.microphone')) {
-    xml = xml.replace('</manifest>', `    ${micFeature}\n</manifest>`);
+  // Optional hardware feature declarations so tablets/devices without mic or flash can still install KYROS
+  const optionalFeatures = [
+    '<uses-feature android:name="android.hardware.microphone" android:required="false" />',
+    '<uses-feature android:name="android.hardware.camera" android:required="false" />',
+    '<uses-feature android:name="android.hardware.camera.flash" android:required="false" />',
+  ];
+  for (const feat of optionalFeatures) {
+    const attrName = feat.match(/android:name="([^"]+)"/)?.[1];
+    if (attrName && !xml.includes(attrName)) {
+      xml = xml.replace('</manifest>', `    ${feat}\n</manifest>`);
+    }
   }
 
   // Configure cleartext traffic strictly when targeting local http://localhost or LAN Termux servers
@@ -188,7 +196,7 @@ function copyNativeAccessibilityFiles() {
     let java = fs.readFileSync(mainActivityPath, 'utf8');
     if (!java.includes('KyrosAccessibilityPlugin')) {
       java = java.replace(
-        'public class MainActivity extends BridgeActivity {}',
+        /public class MainActivity extends BridgeActivity\s*\{\s*\}/,
         `public class MainActivity extends BridgeActivity {
     @Override
     public void onCreate(android.os.Bundle savedInstanceState) {
@@ -220,17 +228,36 @@ function patchAndroidThemeColors() {
   console.log('Updated Android status bar & accent colors (#03060c / #00F0FF).');
 }
 
+function patchAndroidGradleForJava21() {
+  const appGradlePath = path.join(ROOT, 'android', 'app', 'build.gradle');
+  if (!fs.existsSync(appGradlePath)) return;
+  let gradle = fs.readFileSync(appGradlePath, 'utf8');
+  if (!gradle.includes('compileOptions')) {
+    gradle = gradle.replace(
+      'android {',
+      `android {\n    compileOptions {\n        sourceCompatibility JavaVersion.VERSION_21\n        targetCompatibility JavaVersion.VERSION_21\n    }`,
+    );
+    fs.writeFileSync(appGradlePath, gradle, 'utf8');
+    console.log('Configured android/app/build.gradle compileOptions for Java 21.');
+  }
+}
+
 function checkCapacitorInstalled() {
   const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
   const allDeps = { ...(pkg.dependencies || {}), ...(pkg.devDependencies || {}) };
-  return Boolean(allDeps['@capacitor/core'] && allDeps['@capacitor/cli'] && allDeps['@capacitor/android']);
+  return Boolean(
+    allDeps['@capacitor/core'] &&
+      allDeps['@capacitor/cli'] &&
+      allDeps['@capacitor/android'] &&
+      allDeps['@capacitor/preferences'],
+  );
 }
 
 function checkAndroidBuildToolchain() {
   const javaCheck = spawnSync('java', ['-version'], { stdio: 'pipe', shell: isWin });
   if (javaCheck.error || javaCheck.status !== 0) {
     throw new Error(
-      'Java JDK 17+ was not found in PATH. Install JDK 17 (or Android Studio) before compiling the APK, or re-run with --prepare-only.',
+      'Java JDK 21 (or 17+) was not found in PATH. Install JDK 21 (recommended for Node 22 + Capacitor Android) before compiling the APK, or re-run with --prepare-only.',
     );
   }
   const sdkDir = process.env.ANDROID_HOME || process.env.ANDROID_SDK_ROOT;
@@ -243,14 +270,23 @@ function checkAndroidBuildToolchain() {
 }
 
 async function main() {
-  console.log('=== KYROS Android APK Packager (Capacitor) ===');
+  console.log('=== KYROS Standalone Android APK Packager (Capacitor · Java 21 · Node 22) ===');
 
   const serverConfig = validateServerUrl(serverUrlRaw);
 
+  if (syncNativeOnly) {
+    console.log('Syncing native Android Accessibility Service, Torch plugin, Manifest & Java 21 config...');
+    copyNativeAccessibilityFiles();
+    patchAndroidManifest(Boolean(serverConfig?.allowCleartext));
+    patchAndroidThemeColors();
+    patchAndroidGradleForJava21();
+    return;
+  }
+
   // 1. Install Capacitor packages if not already present
   if (!checkCapacitorInstalled()) {
-    console.log('Installing @capacitor/core, @capacitor/cli, and @capacitor/android...');
-    run(npmCmd, ['install', '@capacitor/core', '@capacitor/android']);
+    console.log('Installing @capacitor/core, @capacitor/android, @capacitor/preferences, and @capacitor/cli...');
+    run(npmCmd, ['install', '@capacitor/core', '@capacitor/android', '@capacitor/preferences']);
     run(npmCmd, ['install', '-D', '@capacitor/cli']);
   }
 
@@ -276,6 +312,7 @@ async function main() {
   copyNativeAccessibilityFiles();
   patchAndroidManifest(Boolean(serverConfig?.allowCleartext));
   patchAndroidThemeColors();
+  patchAndroidGradleForJava21();
   run(npxCmd, ['cap', 'sync', 'android']);
 
   if (prepareOnly) {

@@ -65,11 +65,13 @@ export function classifyRequestDeterministically(
   rawInput: string,
   agents: AgentConfig[],
   explicitAgentId?: string,
+  options?: { requireT2Approval?: boolean },
 ): DeterministicRouteDecision {
   const input = rawInput.trim();
   const languageHint = detectLanguageHint(input);
+  const requireT2Approval = options?.requireT2Approval !== false;
 
-  // 1. Hard T3 safety block for arbitrary shell / secrets exfiltration
+  // 1. Hard T3 safety block for arbitrary shell / secrets exfiltration (ALWAYS enforced)
   if (PROHIBITED_SHELL_OR_SECRETS.some((re) => re.test(input))) {
     return {
       assignedAgentId: 'supervisor',
@@ -99,9 +101,10 @@ export function classifyRequestDeterministically(
             ? 'T1'
             : 'T0';
       const approvalRequired =
-        requiresMutationApproval ||
-        target.approvalPolicy === 'always' ||
-        (target.approvalPolicy === 'on_risk' && riskLevel === 'T2');
+        requireT2Approval &&
+        (requiresMutationApproval ||
+          target.approvalPolicy === 'always' ||
+          (target.approvalPolicy === 'on_risk' && riskLevel === 'T2'));
       return {
         assignedAgentId: target.agentId,
         riskLevel,
@@ -124,9 +127,11 @@ export function classifyRequestDeterministically(
     return {
       assignedAgentId: 'coding-opencode',
       riskLevel: 'T2',
-      approvalRequired: true,
+      approvalRequired: requireT2Approval,
       blocked: false,
-      approvalReason: 'OpenCode execution on Termux Worker requires explicit operator approval.',
+      approvalReason: requireT2Approval
+        ? 'OpenCode execution on Termux Worker requires explicit operator approval.'
+        : undefined,
       rationale: 'Explicitly requested OpenCode coding executor.',
       languageHint,
       requestedOutputs: buildRequestedOutputs('coding_fallback'),
@@ -137,12 +142,13 @@ export function classifyRequestDeterministically(
 
   if (ARTEMIS_PATTERNS.some((re) => re.test(input))) {
     const isMutatingInApp = /\b(subscribe|follow|send|message|post|like|comment|delete)\b/i.test(input);
+    const approvalRequired = requireT2Approval && isMutatingInApp;
     return {
       assignedAgentId: 'artemis',
       riskLevel: isMutatingInApp ? 'T2' : 'T1',
-      approvalRequired: isMutatingInApp,
+      approvalRequired,
       blocked: false,
-      approvalReason: isMutatingInApp
+      approvalReason: approvalRequired
         ? 'In-app UI automation modifies external app state and requires explicit approval.'
         : undefined,
       rationale: 'Device / in-app automation routed deterministically to Artemis Automation Agent.',
@@ -171,12 +177,13 @@ export function classifyRequestDeterministically(
 
   if (CODING_PATTERNS.some((re) => re.test(input))) {
     const riskLevel: RiskLevel = requiresMutationApproval ? 'T2' : 'T1';
+    const approvalRequired = requireT2Approval && requiresMutationApproval;
     return {
       assignedAgentId: 'coding-hermes',
       riskLevel,
-      approvalRequired: requiresMutationApproval,
+      approvalRequired,
       blocked: false,
-      approvalReason: requiresMutationApproval
+      approvalReason: approvalRequired
         ? 'Detected destructive or package/git mutation intent; explicit approval required before Hermes execution.'
         : undefined,
       rationale: 'Coding request routed by policy to primary coding executor (Hermes on Termux).',
@@ -216,12 +223,13 @@ export function classifyRequestDeterministically(
   }
 
   // Default: fast KYROS Supervisor handles general voice/text queries directly
+  const defaultApproval = requireT2Approval && requiresMutationApproval;
   return {
     assignedAgentId: 'supervisor',
     riskLevel: requiresMutationApproval ? 'T2' : 'T0',
-    approvalRequired: requiresMutationApproval,
+    approvalRequired: defaultApproval,
     blocked: false,
-    approvalReason: requiresMutationApproval
+    approvalReason: defaultApproval
       ? 'Potentially mutating action detected; confirmation required.'
       : undefined,
     rationale: 'General voice/text query handled directly by fast KYROS Supervisor.',

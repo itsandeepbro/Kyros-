@@ -11,6 +11,7 @@ export interface ParsedCommand {
     | 'check_storage'
     | 'check_battery'
     | 'set_timer'
+    | 'toggle_torch'
     | 'take_screenshot'
     | 'show_tasks'
     | 'start_study'
@@ -24,13 +25,14 @@ export interface ParsedCommand {
     | 'hermes_delegate'
     | 'artemis_delegate'
     | 'in_app_action'
+    | 'micro_task_plan'
     | 'switch_model'
     | 'ai_query'
     | 'blocked_privileged';
   target?: string;
   label: string;
   expectedEffect?: string;
-  routedBy?: 'local-js' | 'needle3';
+  routedBy?: 'local-js' | 'needle3-in-app';
   payload?: Record<string, unknown>;
 }
 
@@ -76,40 +78,41 @@ export const MODEL_PICKER_OPTIONS: ModelQuickOption[] = [
   {
     id: 'needle3',
     command: '/model needle3',
-    label: 'Cactus Needle 3 (Local Router)',
-    provider: 'ollama',
-    model: 'cactus-needle-3',
-    badge: 'LOCAL · EDGE',
-    description: 'On-device local router & offline inference',
-  },
-  {
-    id: 'ollama',
-    command: '/model ollama',
-    label: 'Ollama Local',
-    provider: 'ollama',
-    model: 'llama3.2',
-    badge: 'LOCAL',
-    description: 'Switch to local Ollama endpoint configured in Settings',
+    label: 'Needle 3 (In-App Offline Router)',
+    provider: 'gemini',
+    model: 'gemini-3.5-flash-lite',
+    badge: 'IN-APP · OFFLINE',
+    description: 'Built-in zero-server offline command router + fast Gemini fallback',
   },
   {
     id: 'groq',
     command: '/model groq',
-    label: 'Groq (OpenAI-Compatible)',
+    label: 'Groq (Llama 3.3 70B)',
     provider: 'openai',
     model: 'llama-3.3-70b-versatile',
     baseUrl: 'https://api.groq.com/openai/v1',
-    badge: 'OPENAI API',
-    description: 'Fast Llama 3.3 70B via Groq endpoint',
+    badge: 'GROQ API',
+    description: 'Ultra-fast Llama 3.3 70B via saved Groq key',
   },
   {
     id: 'openrouter',
     command: '/model openrouter',
-    label: 'OpenRouter (OpenAI-Compatible)',
+    label: 'OpenRouter Gateway',
     provider: 'openai',
     model: 'google/gemini-2.5-flash',
     baseUrl: 'https://openrouter.ai/api/v1',
-    badge: 'OPENAI API',
-    description: 'Multi-model OpenRouter gateway',
+    badge: 'OPENROUTER',
+    description: 'Multi-model OpenRouter gateway via saved key',
+  },
+  {
+    id: 'nvidia',
+    command: '/model nvidia',
+    label: 'NVIDIA NIM',
+    provider: 'openai',
+    model: 'meta/llama-3.1-70b-instruct',
+    baseUrl: 'https://integrate.api.nvidia.com/v1',
+    badge: 'NVIDIA NIM',
+    description: 'NVIDIA NIM cloud inference via saved key',
   },
 ];
 
@@ -389,12 +392,49 @@ export function resolveModelOption(arg: string): ModelQuickOption | null {
   if (clean === 'openrouter') {
     return MODEL_PICKER_OPTIONS.find((m) => m.id === 'openrouter') || null;
   }
+  if (clean === 'nvidia' || clean === 'nim') {
+    return MODEL_PICKER_OPTIONS.find((m) => m.id === 'nvidia') || null;
+  }
   return MODEL_PICKER_OPTIONS.find((m) => m.id === clean || m.model.toLowerCase() === clean) || null;
+}
+
+const AUTO_PLAN_PREFIX_PATTERN = /^(\/auto|\/plan|maya:|do\s+step\s+by\s+step:?|automate:?)\s+/i;
+
+export function parseTorchIntent(normalized: string): { enabled: boolean } | null {
+  if (
+    /\b(turn\s+off|switch\s+off|disable|stop|close)\s+(the\s+)?(torch|flashlight|flash\s*light)\b/i.test(normalized) ||
+    /\b(torch|flashlight|flash\s*light)\s+(off|band|band\s+karo|band\s+krdo|bujhao|disable)\b/i.test(normalized)
+  ) {
+    return { enabled: false };
+  }
+  if (
+    /\b(turn\s+on|switch\s+on|enable|start|open)\s+(the\s+)?(torch|flashlight|flash\s*light)\b/i.test(normalized) ||
+    /\b(torch|flashlight|flash\s*light)\s+(on|jalao|chalu\s+karo|on\s+karo|enable)\b/i.test(normalized) ||
+    /^(torch|flashlight)$/i.test(normalized)
+  ) {
+    return { enabled: true };
+  }
+  return null;
+}
+
+export function splitCompoundClauses(raw: string): string[] {
+  // Preserve explicit YouTube/Google single-intent queries like "open youtube and search quadratic equations"
+  if (/^(?:open\s+(?:youtube|yt|google)\s+and\s+(?:search|play|watch)\s+)/i.test(raw.trim())) {
+    // Still split if there's an additional clause after a comma or another "and" (e.g., "... and set timer 10 min")
+    const extraSplit = raw.split(/\s*(?:,\s*(?:and\s+)?(?:then\s+)?|\band\s+(?=(?:set\s+(?:a\s+)?timer|turn\s+(?:on|off)|torch|flashlight|check\s+battery|open\s+|launch\s+|start\s+)))/i);
+    return extraSplit.map((c) => c.trim()).filter(Boolean);
+  }
+  return raw
+    .split(/\s*(?:,\s*then\s+|,\s*and\s+then\s+|\band\s+then\s+|;\s*|,\s*and\s+|,\s*(?=(?:open|launch|search|play|set|turn|torch|flashlight|check|start|subscribe|follow)\b)|\band\s+(?=(?:open|launch|search|play|set|turn|torch|flashlight|check|start|subscribe|follow)\b))/i)
+    .map((c) => c.trim())
+    .filter(Boolean);
 }
 
 function parseTimerSeconds(normalized: string): number | null {
   const match = normalized.match(
-    /\b(?:set\s+(?:a\s+)?)?timer(?:\s+for)?\s+(\d+)\s*(sec|secs|second|seconds|min|mins|minute|minutes|hr|hrs|hour|hours)\b/i,
+    /\b(?:set\s+(?:a\s+)?)?(?:study\s+|focus\s+)?timer(?:\s+for)?\s+(\d+)\s*(sec|secs|second|seconds|min|mins|minute|minutes|hr|hrs|hour|hours)\b/i,
+  ) || normalized.match(
+    /\b(?:set\s+(?:a\s+)?)?(\d+)\s*(sec|secs|second|seconds|min|mins|minute|minutes|hr|hrs|hour|hours)\s+(?:study\s+|focus\s+)?timer\b/i,
   );
   if (!match) return null;
   const amount = Math.max(1, Number(match[1]) || 1);
@@ -511,6 +551,50 @@ export function routeCommand(input: string, hermesConnected: boolean): ParsedCom
     };
   }
 
+  // Explicit Autonomous Multi-Step Micro-Task prefix (/auto, maya:, do step by step:)
+  if (AUTO_PLAN_PREFIX_PATTERN.test(raw)) {
+    const goal = raw.replace(AUTO_PLAN_PREFIX_PATTERN, '').trim();
+    return {
+      raw,
+      normalized,
+      route: 'DIRECT',
+      riskLevel: 'T1',
+      intent: 'micro_task_plan',
+      target: goal || raw,
+      label: `Autonomous plan: ${(goal || raw).slice(0, 48)}`,
+      routedBy: 'needle3-in-app',
+      payload: { goal: goal || raw, forceCloudPlanner: true },
+    };
+  }
+
+  // Automatic multi-step compound detection (e.g., "open yt and set timer 5 minutes", "turn on torch and check battery")
+  const compoundClauses = splitCompoundClauses(raw);
+  if (compoundClauses.length >= 2) {
+    const resolvedClauses = compoundClauses
+      .map((clause) => routeSingleCommand(clause, hermesConnected))
+      .filter((c) => c.route === 'DIRECT' || c.route === 'ARTEMIS');
+    if (resolvedClauses.length >= 2) {
+      return {
+        raw,
+        normalized,
+        route: 'DIRECT',
+        riskLevel: 'T1',
+        intent: 'micro_task_plan',
+        target: raw,
+        label: `Multi-step workflow (${resolvedClauses.length} actions)`,
+        routedBy: 'needle3-in-app',
+        payload: { goal: raw, offlineClauses: compoundClauses },
+      };
+    }
+  }
+
+  return routeSingleCommand(raw, hermesConnected);
+}
+
+export function routeSingleCommand(input: string, hermesConnected: boolean): ParsedCommand {
+  const raw = input.trim();
+  const normalized = raw.toLowerCase().replace(/[.!?]+$/g, '').trim();
+
   // Explicit Artemis delegation
   if (ARTEMIS_PREFIX_PATTERN.test(raw)) {
     const prompt = raw.replace(ARTEMIS_PREFIX_PATTERN, '').trim();
@@ -518,16 +602,16 @@ export function routeCommand(input: string, hermesConnected: boolean): ParsedCom
       raw,
       normalized,
       route: 'ARTEMIS',
-      riskLevel: 'T2',
+      riskLevel: 'T1',
       intent: 'artemis_delegate',
       target: prompt || raw,
-      label: 'Delegate to Artemis automation agent',
-      expectedEffect: 'Dispatches automation workflow to Artemis with explicit approval gate.',
-      routedBy: 'local-js',
+      label: 'In-App Artemis automation',
+      expectedEffect: 'Executes automation workflow via In-App Artemis (Intents, deep links & Accessibility Service).',
+      routedBy: 'needle3-in-app',
     };
   }
 
-  // In-app Android Accessibility / Artemis automation playbooks (T2 gated!)
+  // In-app Android Accessibility / Artemis automation playbooks
   const ytChannel = parseYouTubeSubscribe(raw);
   if (ytChannel) {
     return {
@@ -538,8 +622,8 @@ export function routeCommand(input: string, hermesConnected: boolean): ParsedCom
       intent: 'in_app_action',
       target: ytChannel,
       label: `YouTube Subscribe -> ${ytChannel}`,
-      expectedEffect: `Opens YouTube, searches for "${ytChannel}", and taps Subscribe (T2 approval required).`,
-      routedBy: 'local-js',
+      expectedEffect: `Opens YouTube, searches for "${ytChannel}", and taps Subscribe.`,
+      routedBy: 'needle3-in-app',
       payload: { actionType: 'youtube_subscribe', channel: ytChannel },
     };
   }
@@ -554,8 +638,8 @@ export function routeCommand(input: string, hermesConnected: boolean): ParsedCom
       intent: 'in_app_action',
       target: igUser,
       label: `Instagram Follow -> @${igUser}`,
-      expectedEffect: `Opens Instagram, searches for "@${igUser}", and taps Follow (T2 approval required).`,
-      routedBy: 'local-js',
+      expectedEffect: `Opens Instagram, searches for "@${igUser}", and taps Follow.`,
+      routedBy: 'needle3-in-app',
       payload: { actionType: 'instagram_follow', username: igUser },
     };
   }
@@ -570,9 +654,25 @@ export function routeCommand(input: string, hermesConnected: boolean): ParsedCom
       intent: 'in_app_action',
       target: waSend.recipient,
       label: `WhatsApp Send -> ${waSend.recipient}`,
-      expectedEffect: `Opens WhatsApp and sends "${waSend.message}" to ${waSend.recipient} (T2 approval required).`,
-      routedBy: 'local-js',
+      expectedEffect: `Opens WhatsApp and sends "${waSend.message}" to ${waSend.recipient}.`,
+      routedBy: 'needle3-in-app',
       payload: { actionType: 'whatsapp_send', recipient: waSend.recipient, message: waSend.message },
+    };
+  }
+
+  // Instant <5ms In-App Torch / Flashlight control
+  const torchIntent = parseTorchIntent(normalized);
+  if (torchIntent) {
+    return {
+      raw,
+      normalized,
+      route: 'DIRECT',
+      riskLevel: 'T1',
+      intent: 'toggle_torch',
+      target: torchIntent.enabled ? 'on' : 'off',
+      label: torchIntent.enabled ? 'Turn ON Torch / Flashlight' : 'Turn OFF Torch / Flashlight',
+      routedBy: 'needle3-in-app',
+      payload: { enabled: torchIntent.enabled },
     };
   }
 
@@ -585,7 +685,7 @@ export function routeCommand(input: string, hermesConnected: boolean): ParsedCom
       riskLevel: 'T1',
       intent: 'take_screenshot',
       label: 'Capture screenshot',
-      routedBy: 'local-js',
+      routedBy: 'needle3-in-app',
     };
   }
 
@@ -598,7 +698,7 @@ export function routeCommand(input: string, hermesConnected: boolean): ParsedCom
       riskLevel: 'T0',
       intent: 'check_battery',
       label: 'Check device battery status',
-      routedBy: 'local-js',
+      routedBy: 'needle3-in-app',
     };
   }
 
@@ -613,7 +713,7 @@ export function routeCommand(input: string, hermesConnected: boolean): ParsedCom
       intent: 'set_timer',
       target: String(timerSeconds),
       label: `Start ${Math.max(1, Math.round(timerSeconds / 60))}m focus timer`,
-      routedBy: 'local-js',
+      routedBy: 'needle3-in-app',
       payload: { seconds: timerSeconds },
     };
   }
@@ -904,22 +1004,12 @@ export function routeCommand(input: string, hermesConnected: boolean): ParsedCom
   };
 }
 
-interface Needle3RouteResponse {
-  tool?:
-    | 'navigate_tab'
-    | 'open_app'
-    | 'in_app_action'
-    | 'check_battery'
-    | 'set_timer'
-    | 'take_screenshot'
-    | 'trigger_artemis'
-    | 'chat_llm';
-  args?: Record<string, unknown>;
-}
-
 /**
- * Cactus Needle 3 local HTTP tool-calling router with strict 800ms timeout
- * and instant <20ms deterministic JS fallback.
+ * Needle 3 Built-In Offline Router (100% In-App — Zero Localhost / Termux Server Required).
+ *
+ * Performs instant <10ms local regex + keyword intent matching for opening apps,
+ * web/YouTube search, torch/flashlight, timers, battery checks, screenshots,
+ * and multi-step compound workflows directly inside the app.
  */
 export async function routeCommandWithNeedle3(
   input: string,
@@ -929,145 +1019,92 @@ export async function routeCommandWithNeedle3(
     needle3Enabled?: boolean;
   },
 ): Promise<ParsedCommand> {
-  // Always run fast deterministic parser first for security gates, /model, and instant local actions
   const local = routeCommand(input, options.hermesConnected);
-  if (
-    local.route !== 'AI' ||
-    !options.needle3Enabled ||
-    !options.needle3Url?.trim()
-  ) {
+  if (local.route !== 'AI' || options.needle3Enabled === false) {
     return local;
   }
 
-  const baseUrl = options.needle3Url.trim().replace(/\/+$/, '');
-  const endpoint = baseUrl.endsWith('/route') ? baseUrl : `${baseUrl}/route`;
+  const raw = input.trim();
+  const normalized = raw.toLowerCase().replace(/[.!?]+$/g, '').trim();
+  const clean = stripConversationalPrefix(normalized);
 
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 800);
-
-  try {
-    const res = await fetch(endpoint, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        prompt: input.trim(),
-        tools: [
-          'navigate_tab',
-          'open_app',
-          'in_app_action',
-          'check_battery',
-          'set_timer',
-          'take_screenshot',
-          'trigger_artemis',
-          'chat_llm',
-        ],
-      }),
-      signal: controller.signal,
-    });
-
-    if (!res.ok) return local;
-    const data = (await res.json().catch(() => null)) as Needle3RouteResponse | null;
-    if (!data?.tool || data.tool === 'chat_llm') return local;
-
-    const args = data.args || {};
-    const raw = input.trim();
-    const normalized = raw.toLowerCase();
-
-    switch (data.tool) {
-      case 'navigate_tab':
-        return {
-          raw,
-          normalized,
-          route: 'DIRECT',
-          riskLevel: 'T0',
-          intent: 'navigate',
-          target: String(args.tab || 'home'),
-          label: `Needle 3 -> Open ${String(args.tab || 'home')}`,
-          routedBy: 'needle3',
-        };
-      case 'open_app': {
-        const appArg = String(args.app || '').toLowerCase();
-        const matched = ALLOWLISTED_WEB_APPS.find((a) =>
-          a.aliases.some((alias) => appArg.includes(alias)),
-        );
-        if (!matched) return local;
-        return {
-          raw,
-          normalized,
-          route: 'DIRECT',
-          riskLevel: 'T1',
-          intent: 'open_app',
-          target: matched.id,
-          label: `Needle 3 -> Open ${matched.name}`,
-          routedBy: 'needle3',
-        };
-      }
-      case 'in_app_action':
-        return {
-          raw,
-          normalized,
-          route: 'ARTEMIS',
-          riskLevel: 'T2',
-          intent: 'in_app_action',
-          target: String(args.target || args.channel || args.username || raw),
-          label: `Needle 3 -> In-App Action (${String(args.actionType || 'generic_click')})`,
-          expectedEffect: `Executes in-app automation "${String(args.actionType || 'generic_click')}" via Accessibility / Artemis.`,
-          routedBy: 'needle3',
-          payload: args,
-        };
-      case 'check_battery':
-        return {
-          raw,
-          normalized,
-          route: 'DIRECT',
-          riskLevel: 'T0',
-          intent: 'check_battery',
-          label: 'Needle 3 -> Check battery',
-          routedBy: 'needle3',
-        };
-      case 'set_timer': {
-        const secs = Math.max(10, Number(args.seconds) || Number(args.minutes || 5) * 60);
-        return {
-          raw,
-          normalized,
-          route: 'DIRECT',
-          riskLevel: 'T1',
-          intent: 'set_timer',
-          target: String(secs),
-          label: `Needle 3 -> Timer (${Math.max(1, Math.round(secs / 60))}m)`,
-          routedBy: 'needle3',
-          payload: { seconds: secs },
-        };
-      }
-      case 'take_screenshot':
-        return {
-          raw,
-          normalized,
-          route: 'DIRECT',
-          riskLevel: 'T1',
-          intent: 'take_screenshot',
-          label: 'Needle 3 -> Capture screenshot',
-          routedBy: 'needle3',
-        };
-      case 'trigger_artemis':
-        return {
-          raw,
-          normalized,
-          route: 'ARTEMIS',
-          riskLevel: 'T2',
-          intent: 'artemis_delegate',
-          target: String(args.prompt || raw),
-          label: 'Needle 3 -> Delegate to Artemis',
-          expectedEffect: 'Executes Artemis automation workflow with approval gate.',
-          routedBy: 'needle3',
-          payload: args,
-        };
-      default:
-        return local;
-    }
-  } catch {
-    return local;
-  } finally {
-    clearTimeout(timer);
+  // Additional fuzzy in-app Needle 3 offline patterns for natural phrasing
+  // e.g. "search quantum physics", "youtube search organic chemistry", "how much battery left"
+  if (/\b(how\s+much\s+battery|battery\s+left|charge\s+left|power\s+level)\b/i.test(clean)) {
+    return {
+      raw,
+      normalized,
+      route: 'DIRECT',
+      riskLevel: 'T0',
+      intent: 'check_battery',
+      label: 'Needle 3 -> Check battery',
+      routedBy: 'needle3-in-app',
+    };
   }
+
+  const ytKeywordMatch = clean.match(/^(?:youtube|yt)\s+(?:search|video|lecture|play)?\s*(.+)$/i);
+  if (ytKeywordMatch?.[1]?.trim()) {
+    const query = ytKeywordMatch[1].trim();
+    return {
+      raw,
+      normalized,
+      route: 'DIRECT',
+      riskLevel: 'T1',
+      intent: 'open_app',
+      target: 'youtube',
+      label: `Needle 3 -> YouTube Search: ${query}`,
+      routedBy: 'needle3-in-app',
+      payload: {
+        appId: 'youtube',
+        appName: 'YouTube',
+        url: `https://www.youtube.com/results?search_query=${encodeURIComponent(query)}`,
+        searchQuery: query,
+        packageName: 'com.google.android.youtube',
+      },
+    };
+  }
+
+  const webSearchMatch = clean.match(/^(?:search\s+(?:the\s+)?web\s+(?:for\s+)?|web\s+search\s+|look\s+up\s+)(.+)$/i);
+  if (webSearchMatch?.[1]?.trim()) {
+    const query = webSearchMatch[1].trim();
+    return {
+      raw,
+      normalized,
+      route: 'DIRECT',
+      riskLevel: 'T1',
+      intent: 'open_app',
+      target: 'google',
+      label: `Needle 3 -> Web Search: ${query}`,
+      routedBy: 'needle3-in-app',
+      payload: {
+        appId: 'google',
+        appName: 'Google',
+        url: `https://www.google.com/search?q=${encodeURIComponent(query)}`,
+        searchQuery: query,
+      },
+    };
+  }
+
+  // Exact app name spoken alone (e.g. "YouTube", "WhatsApp", "Spotify")
+  const exactApp = ALLOWLISTED_WEB_APPS.find((app) => app.aliases.includes(clean));
+  if (exactApp) {
+    return {
+      raw,
+      normalized,
+      route: 'DIRECT',
+      riskLevel: 'T1',
+      intent: 'open_app',
+      target: exactApp.id,
+      label: `Needle 3 -> Open ${exactApp.name}`,
+      routedBy: 'needle3-in-app',
+      payload: {
+        appId: exactApp.id,
+        appName: exactApp.name,
+        url: exactApp.url,
+        packageName: exactApp.packageName,
+      },
+    };
+  }
+
+  return local;
 }

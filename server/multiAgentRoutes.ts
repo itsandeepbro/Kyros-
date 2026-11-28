@@ -247,8 +247,13 @@ export function registerMultiAgentRoutes(app: Express, options?: { dataDir?: str
   app.post('/api/agents/artemis', taskLimiter, async (req, res) => {
     const body = (req.body || {}) as {
       objective?: string;
+      prompt?: string;
       actionType?: string;
+      action?: string;
       target?: string;
+      url?: string;
+      packageName?: string;
+      app?: string;
       message?: string;
       baseUrl?: string;
       token?: string;
@@ -256,10 +261,22 @@ export function registerMultiAgentRoutes(app: Express, options?: { dataDir?: str
       timeoutMs?: number;
     };
 
-    const objective = typeof body.objective === 'string' ? body.objective.trim() : '';
+    const objective =
+      typeof body.objective === 'string' && body.objective.trim()
+        ? body.objective.trim()
+        : typeof body.prompt === 'string'
+          ? body.prompt.trim()
+          : '';
     if (!objective || objective.length > 2000) {
       return res.status(400).json({ error: 'Automation objective is required (max 2000 chars).' });
     }
+
+    const actionType =
+      typeof body.actionType === 'string' && body.actionType.trim()
+        ? body.actionType.trim()
+        : typeof body.action === 'string' && body.action.trim()
+          ? body.action.trim()
+          : undefined;
 
     const agents = store.getAgents();
     const decision = classifyRequestDeterministically(objective, agents, 'artemis');
@@ -286,8 +303,11 @@ export function registerMultiAgentRoutes(app: Express, options?: { dataDir?: str
       packet,
       baseUrl: typeof body.baseUrl === 'string' ? body.baseUrl : undefined,
       token: typeof body.token === 'string' ? body.token : undefined,
-      actionType: typeof body.actionType === 'string' ? body.actionType : undefined,
+      actionType,
       target: typeof body.target === 'string' ? body.target : undefined,
+      url: typeof body.url === 'string' ? body.url : undefined,
+      packageName: typeof body.packageName === 'string' ? body.packageName : undefined,
+      app: typeof body.app === 'string' ? body.app : undefined,
       message: typeof body.message === 'string' ? body.message : undefined,
       screenTree: body.screenTree,
       timeoutMs: typeof body.timeoutMs === 'number' ? body.timeoutMs : 12_000,
@@ -297,7 +317,7 @@ export function registerMultiAgentRoutes(app: Express, options?: { dataDir?: str
     store.appendAuditLog({
       actor: 'artemis-api',
       action: 'artemis.execute',
-      target: `${body.actionType || 'workflow'}:${body.target || objective.slice(0, 40)}`,
+      target: `${actionType || 'workflow'}:${body.target || body.url || objective.slice(0, 40)}`,
       outcome: result.ok ? 'allowed' : 'error',
       detail: result.ok ? `${result.mode} · ${result.steps.length} steps` : result.error,
     });

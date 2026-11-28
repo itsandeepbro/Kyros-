@@ -4,6 +4,7 @@ import { validateSafeEndpointUrl } from './hermesAdapter';
 export interface AccessibilityAutomationStep {
   action:
     | 'openAppByPackage'
+    | 'openUrl'
     | 'getScreenTree'
     | 'clickByText'
     | 'clickByContentDesc'
@@ -52,9 +53,92 @@ export function buildArtemisTaskPrompt(packet: AgentTaskPacket): string {
     .join('\n');
 }
 
+const DYNAMIC_ARTEMIS_APPS: Array<{
+  id: string;
+  name: string;
+  aliases: string[];
+  packageName?: string;
+  url: string;
+  searchUrl?: (q: string) => string;
+}> = [
+  { id: 'youtube', name: 'YouTube', aliases: ['youtube', 'yt'], packageName: 'com.google.android.youtube', url: 'https://www.youtube.com', searchUrl: (q) => `https://www.youtube.com/results?search_query=${encodeURIComponent(q)}` },
+  { id: 'instagram', name: 'Instagram', aliases: ['instagram', 'insta', 'ig'], packageName: 'com.instagram.android', url: 'https://www.instagram.com', searchUrl: (q) => `https://www.instagram.com/${encodeURIComponent(q.replace(/^@+/, ''))}/` },
+  { id: 'whatsapp', name: 'WhatsApp', aliases: ['whatsapp', 'wa'], packageName: 'com.whatsapp', url: 'https://web.whatsapp.com', searchUrl: (q) => `https://wa.me/?text=${encodeURIComponent(q)}` },
+  { id: 'spotify', name: 'Spotify', aliases: ['spotify'], packageName: 'com.spotify.music', url: 'https://open.spotify.com', searchUrl: (q) => `https://open.spotify.com/search/${encodeURIComponent(q)}` },
+  { id: 'github', name: 'GitHub', aliases: ['github'], packageName: 'com.github.android', url: 'https://github.com', searchUrl: (q) => `https://github.com/search?q=${encodeURIComponent(q)}` },
+  { id: 'gmail', name: 'Gmail', aliases: ['gmail', 'email', 'mail'], packageName: 'com.google.android.gm', url: 'https://mail.google.com' },
+  { id: 'maps', name: 'Google Maps', aliases: ['google maps', 'maps'], packageName: 'com.google.android.apps.maps', url: 'https://maps.google.com', searchUrl: (q) => `https://www.google.com/maps/search/${encodeURIComponent(q)}` },
+  { id: 'chrome', name: 'Chrome', aliases: ['chrome', 'browser'], packageName: 'com.android.chrome', url: 'https://www.google.com' },
+  { id: 'google', name: 'Google', aliases: ['google'], packageName: 'com.google.android.googlequicksearchbox', url: 'https://www.google.com', searchUrl: (q) => `https://www.google.com/search?q=${encodeURIComponent(q)}` },
+  { id: 'telegram', name: 'Telegram', aliases: ['telegram', 'tg'], packageName: 'org.telegram.messenger', url: 'https://web.telegram.org' },
+  { id: 'twitter', name: 'X (Twitter)', aliases: ['twitter', 'x', 'x.com'], packageName: 'com.twitter.android', url: 'https://x.com', searchUrl: (q) => `https://x.com/search?q=${encodeURIComponent(q)}` },
+  { id: 'reddit', name: 'Reddit', aliases: ['reddit'], packageName: 'com.reddit.frontpage', url: 'https://www.reddit.com', searchUrl: (q) => `https://www.reddit.com/search/?q=${encodeURIComponent(q)}` },
+  { id: 'netflix', name: 'Netflix', aliases: ['netflix'], packageName: 'com.netflix.mediaclient', url: 'https://www.netflix.com' },
+  { id: 'amazon', name: 'Amazon', aliases: ['amazon'], packageName: 'in.amazon.mShop.android.shopping', url: 'https://www.amazon.in', searchUrl: (q) => `https://www.amazon.in/s?k=${encodeURIComponent(q)}` },
+  { id: 'flipkart', name: 'Flipkart', aliases: ['flipkart'], packageName: 'com.flipkart.android', url: 'https://www.flipkart.com', searchUrl: (q) => `https://www.flipkart.com/search?q=${encodeURIComponent(q)}` },
+  { id: 'drive', name: 'Google Drive', aliases: ['google drive', 'drive'], packageName: 'com.google.android.apps.docs', url: 'https://drive.google.com' },
+  { id: 'linkedin', name: 'LinkedIn', aliases: ['linkedin'], packageName: 'com.linkedin.android', url: 'https://www.linkedin.com' },
+  { id: 'notion', name: 'Notion', aliases: ['notion'], packageName: 'notion.id', url: 'https://www.notion.so' },
+  { id: 'wikipedia', name: 'Wikipedia', aliases: ['wikipedia', 'wiki'], packageName: 'org.wikipedia', url: 'https://en.wikipedia.org', searchUrl: (q) => `https://en.wikipedia.org/wiki/Special:Search?search=${encodeURIComponent(q)}` },
+  { id: 'chatgpt', name: 'ChatGPT', aliases: ['chatgpt'], packageName: 'com.openai.chatgpt', url: 'https://chatgpt.com' },
+];
+
+function sanitizeDynamicUrl(raw?: string): string | undefined {
+  if (!raw || typeof raw !== 'string') return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed || /^(javascript|data|vbscript|file):/i.test(trimmed)) return undefined;
+  const hasProto = /^https?:\/\//i.test(trimmed);
+  const isDomain = /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,}(?:\/[^\s]*)?$/i.test(trimmed);
+  if (!hasProto && !isDomain) return undefined;
+  try {
+    const parsed = new URL(hasProto ? trimmed : `https://${trimmed}`);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return undefined;
+    return parsed.toString();
+  } catch {
+    return undefined;
+  }
+}
+
+function extractDynamicUrlFromObjective(objective: string): string | undefined {
+  const full = objective.match(/https?:\/\/[^\s"'<>]+/i);
+  if (full) return sanitizeDynamicUrl(full[0].replace(/[.,!?;:)]+$/, ''));
+  const domain = objective.match(/\b((?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,}(?:\/[^\s"'<>]*)?)\b/i);
+  if (domain) return sanitizeDynamicUrl(domain[1].replace(/[.,!?;:)]+$/, ''));
+  return undefined;
+}
+
+function matchDynamicArtemisApp(candidate: string) {
+  const clean = candidate.trim().toLowerCase();
+  if (!clean) return undefined;
+  for (const app of DYNAMIC_ARTEMIS_APPS) {
+    if (
+      app.id === clean ||
+      app.name.toLowerCase() === clean ||
+      app.packageName?.toLowerCase() === clean ||
+      app.aliases.some((alias) => alias === clean)
+    ) {
+      return app;
+    }
+  }
+  for (const app of DYNAMIC_ARTEMIS_APPS) {
+    if (
+      app.aliases.some((alias) => {
+        const escaped = alias.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        return new RegExp(`\\b${escaped}\\b`, 'i').test(clean);
+      })
+    ) {
+      return app;
+    }
+  }
+  return undefined;
+}
+
 export function buildInAppAutomationPlan(params: {
   actionType?: string;
   target?: string;
+  url?: string;
+  packageName?: string;
+  app?: string;
   message?: string;
   objective: string;
 }): {
@@ -96,7 +180,7 @@ export function buildInAppAutomationPlan(params: {
     };
   }
 
-  if (actionType === 'whatsapp_send' || /whatsapp/i.test(params.objective)) {
+  if (actionType === 'whatsapp_send' || /\bwhatsapp\b/i.test(params.objective)) {
     const contact = target || 'Contact';
     const text = (params.message || '').trim();
     return {
@@ -119,10 +203,65 @@ export function buildInAppAutomationPlan(params: {
     };
   }
 
-  if (actionType === 'take_screenshot' || /screenshot/i.test(params.objective)) {
+  if (actionType === 'take_screenshot' || /\bscreenshot\b/i.test(params.objective)) {
     return {
       summary: 'Prepared Android global screenshot action.',
       steps: [{ action: 'performGlobalAction', target: 'TAKE_SCREENSHOT', timeoutMs: 2500 }],
+    };
+  }
+
+  // Dynamic explicit URL / domain resolution
+  const resolvedUrl =
+    sanitizeDynamicUrl(params.url) ||
+    sanitizeDynamicUrl(target) ||
+    extractDynamicUrlFromObjective(params.objective);
+  if (resolvedUrl) {
+    let label = resolvedUrl;
+    try {
+      label = new URL(resolvedUrl).hostname.replace(/^www\./i, '');
+    } catch {
+      // keep raw
+    }
+    return {
+      summary: `Prepared dynamic link launch for ${label}.`,
+      deepLinkUrl: resolvedUrl,
+      steps: [{ action: 'openUrl', target: resolvedUrl, timeoutMs: 4000 }],
+    };
+  }
+
+  // Dynamic app / Android package resolution (Spotify, GitHub, Gmail, Maps, Instagram, etc.)
+  const explicitPkg = (params.packageName || '').trim();
+  const matchedApp =
+    (params.app ? matchDynamicArtemisApp(params.app) : undefined) ||
+    (explicitPkg ? matchDynamicArtemisApp(explicitPkg) : undefined) ||
+    (target ? matchDynamicArtemisApp(target) : undefined) ||
+    matchDynamicArtemisApp(params.objective);
+
+  if (matchedApp || explicitPkg) {
+    const pkg = explicitPkg || matchedApp?.packageName;
+    const label = matchedApp?.name || explicitPkg;
+    const steps: AccessibilityAutomationStep[] = pkg
+      ? [{ action: 'openAppByPackage', target: pkg, timeoutMs: 4000 }]
+      : matchedApp?.url
+        ? [{ action: 'openUrl', target: matchedApp.url, timeoutMs: 4000 }]
+        : [{ action: 'getScreenTree', timeoutMs: 3000 }];
+
+    return {
+      summary: `Prepared dynamic app launch for ${label}.`,
+      deepLinkUrl: matchedApp?.url,
+      steps,
+    };
+  }
+
+  // Dynamic web search when explicitly asked to search
+  const searchMatch = params.objective.match(/\b(?:search|google|look\s+up)\s+(?:for\s+)?(.+)$/i);
+  if (actionType === 'search_web' || searchMatch?.[1]?.trim()) {
+    const q = (searchMatch?.[1] || target || params.objective).trim();
+    const searchUrl = `https://www.google.com/search?q=${encodeURIComponent(q)}`;
+    return {
+      summary: `Prepared web search for "${q}".`,
+      deepLinkUrl: searchUrl,
+      steps: [{ action: 'openUrl', target: searchUrl, timeoutMs: 4000 }],
     };
   }
 
@@ -142,6 +281,9 @@ export async function executeArtemisBridgeTask(params: {
   token?: string;
   actionType?: string;
   target?: string;
+  url?: string;
+  packageName?: string;
+  app?: string;
   message?: string;
   screenTree?: unknown;
   timeoutMs?: number;
@@ -153,6 +295,9 @@ export async function executeArtemisBridgeTask(params: {
   const fallbackPlan = buildInAppAutomationPlan({
     actionType: params.actionType,
     target: params.target,
+    url: params.url,
+    packageName: params.packageName,
+    app: params.app,
     message: params.message,
     objective: params.packet.objective,
   });

@@ -1,4 +1,5 @@
 import type {
+  ApiKeyVault,
   AppSettings,
   Conversation,
   KyrosBackupPayload,
@@ -464,13 +465,16 @@ export function createInitialSeedState(now: Date = new Date()): PersistedAppStat
       timeoutSeconds: 10,
     },
     needle3: {
-      baseUrl: 'http://127.0.0.1:8081',
+      baseUrl: '',
       enabled: true,
+      mode: 'in-app',
     },
     artemis: {
       baseUrl: '',
       token: '',
       enabled: true,
+      mode: 'in-app',
+      autoApproveSafeActions: true,
     },
     voice: {
       ttsEnabled: true,
@@ -568,8 +572,29 @@ export function migrateState(raw: unknown): PersistedAppState {
             timeoutSeconds: Math.max(20, Number(obj.settings.providers?.timeoutSeconds) || 25),
           },
           hermes: { ...seed.settings.hermes, ...(obj.settings.hermes || {}) },
-          needle3: { ...seed.settings.needle3, ...(obj.settings.needle3 || {}) },
-          artemis: { ...seed.settings.artemis, ...(obj.settings.artemis || {}) },
+          needle3: {
+            ...seed.settings.needle3,
+            ...(obj.settings.needle3 || {}),
+            // Strip legacy localhost server defaults so Needle 3 runs 100% in-app offline
+            baseUrl:
+              obj.settings.needle3?.baseUrl === 'http://127.0.0.1:8081'
+                ? ''
+                : obj.settings.needle3?.baseUrl || '',
+            mode: 'in-app',
+          },
+          artemis: {
+            ...seed.settings.artemis,
+            ...(obj.settings.artemis || {}),
+            baseUrl:
+              obj.settings.artemis?.baseUrl === 'http://127.0.0.1:8788'
+                ? ''
+                : obj.settings.artemis?.baseUrl || '',
+            mode: 'in-app',
+            autoApproveSafeActions:
+              obj.settings.artemis?.autoApproveSafeActions !== undefined
+                ? Boolean(obj.settings.artemis.autoApproveSafeActions)
+                : true,
+          },
           voice: { ...seed.settings.voice, ...(obj.settings.voice || {}) },
         }
       : seed.settings,
@@ -633,7 +658,7 @@ export async function savePersistedState(state: PersistedAppState): Promise<void
   }
 }
 
-export function serializeBackup(state: PersistedAppState): string {
+export function serializeBackup(state: PersistedAppState, apiKeys?: ApiKeyVault): string {
   const payload: KyrosBackupPayload = {
     schemaVersion: KYROS_SCHEMA_VERSION,
     exportedAt: new Date().toISOString(),
@@ -644,14 +669,25 @@ export function serializeBackup(state: PersistedAppState): string {
     shortcuts: state.shortcuts,
     history: state.history,
     settings: state.settings,
+    ...(apiKeys ? { apiKeys } : {}),
   };
   return JSON.stringify(payload, null, 2);
 }
 
-export function parseBackup(jsonText: string): PersistedAppState {
+export function parseBackupWithKeys(jsonText: string): {
+  state: PersistedAppState;
+  apiKeys?: ApiKeyVault;
+} {
   const parsed = JSON.parse(jsonText) as Partial<KyrosBackupPayload>;
   if (!parsed || typeof parsed !== 'object' || !parsed.study) {
     throw new Error('Invalid KYROS backup file: missing study state.');
   }
-  return migrateState(parsed);
+  return {
+    state: migrateState(parsed),
+    apiKeys: parsed.apiKeys,
+  };
+}
+
+export function parseBackup(jsonText: string): PersistedAppState {
+  return parseBackupWithKeys(jsonText).state;
 }

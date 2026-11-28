@@ -136,3 +136,47 @@ export function buildJarvisBatteryReply(
     bannerText: text,
   };
 }
+
+export function buildJarvisTorchReply(
+  enabled: boolean,
+  ok: boolean,
+  detail: string,
+): JarvisReplyBundle {
+  const actionText = enabled ? 'illuminated the device torch' : 'switched off the device torch';
+  const spokenText = ok
+    ? `Certainly, Sir. I have ${actionText} for you.`
+    : `Apologies, Sir. ${detail}`;
+  return {
+    spokenText,
+    chatMarkdown: ok ? `Certainly, Sir. I have **${actionText}** for you.` : `Apologies, Sir. ${detail}`,
+    bannerText: ok ? `Torch ${enabled ? 'ON' : 'OFF'} — ${detail}` : detail,
+  };
+}
+
+export function buildJarvisMicroTaskReply(
+  goal: string,
+  steps: Array<{ label: string; ok: boolean; summary: string; linkUrl?: string; linkLabel?: string }>,
+): JarvisReplyBundle {
+  const succeeded = steps.filter((s) => s.ok).length;
+  const header =
+    succeeded === steps.length
+      ? `Certainly, Sir. I have completed all ${steps.length} steps for "${goal}":`
+      : `At your service, Sir. Completed ${succeeded} of ${steps.length} steps for "${goal}":`;
+
+  const lines = steps.map((s, idx) => {
+    const marker = s.ok ? 'Done' : 'Notice';
+    const linkPart = s.linkUrl ? ` · [${s.linkLabel || 'Open'}](${s.linkUrl})` : '';
+    return `${idx + 1}. **${s.label}** (${marker}) — ${s.summary}${linkPart}`;
+  });
+
+  const spokenText =
+    succeeded === steps.length
+      ? `Certainly, Sir. All ${steps.length} steps are complete: ${steps.map((s) => s.label).join(', ')}.`
+      : `Completed ${succeeded} of ${steps.length} steps, Sir. ${steps[0]?.summary || ''}`;
+
+  return {
+    spokenText,
+    chatMarkdown: [header, '', ...lines].join('\n'),
+    bannerText: `Completed ${succeeded}/${steps.length} autonomous steps.`,
+  };
+}

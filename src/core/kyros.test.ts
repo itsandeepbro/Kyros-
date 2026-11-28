@@ -299,5 +299,97 @@ test('buildJarvisAppOpenReply crafts JARVIS-style YouTube reply referencing real
   assert.ok(reply.chatMarkdown.includes('youtube.com/results?search_query='));
 });
 
+test('in-app Needle 3 offline router handles torch, battery, and searches with zero localhost calls', async () => {
+  const { routeCommandWithNeedle3 } = await import('./commandRouter');
+
+  const torchOn = await routeCommandWithNeedle3('turn on torch', { hermesConnected: false });
+  assert.equal(torchOn.route, 'DIRECT');
+  assert.equal(torchOn.intent, 'toggle_torch');
+  assert.equal(torchOn.payload?.enabled, true);
+
+  const torchOff = await routeCommandWithNeedle3('flashlight band karo', { hermesConnected: false });
+  assert.equal(torchOff.route, 'DIRECT');
+  assert.equal(torchOff.intent, 'toggle_torch');
+  assert.equal(torchOff.payload?.enabled, false);
+
+  const batFuzzy = await routeCommandWithNeedle3('how much battery left', { hermesConnected: false });
+  assert.equal(batFuzzy.route, 'DIRECT');
+  assert.equal(batFuzzy.intent, 'check_battery');
+  assert.equal(batFuzzy.routedBy, 'needle3-in-app');
+
+  const ytFuzzy = await routeCommandWithNeedle3('yt Quadratic Equations lecture', { hermesConnected: false });
+  assert.equal(ytFuzzy.route, 'DIRECT');
+  assert.equal(ytFuzzy.intent, 'open_app');
+  assert.equal(ytFuzzy.target, 'youtube');
+  assert.match(String(ytFuzzy.payload?.url), /quadratic/i);
+});
+
+test('Maya-style autonomous micro-task engine splits compound commands and rejects unsafe shell steps', async () => {
+  const { buildOfflineMicroTaskPlan, sanitizeCloudMicroSteps } = await import('./microTaskEngine');
+
+  const compound = routeCommand('open yt and set timer 5 minutes', false);
+  assert.equal(compound.route, 'DIRECT');
+  assert.equal(compound.intent, 'micro_task_plan');
+
+  const plan = buildOfflineMicroTaskPlan('open yt and set timer 5 minutes');
+  assert.ok(plan);
+  assert.equal(plan!.plannerSource, 'needle3-offline');
+  assert.equal(plan!.steps.length, 2);
+  assert.equal(plan!.steps[0].action, 'open_app');
+  assert.equal(plan!.steps[1].action, 'set_timer');
+  assert.equal(plan!.steps[1].args.seconds, 300);
+
+  const torchAndBattery = buildOfflineMicroTaskPlan('turn on torch and check battery');
+  assert.ok(torchAndBattery);
+  assert.equal(torchAndBattery!.steps.length, 2);
+  assert.equal(torchAndBattery!.steps[0].action, 'toggle_torch');
+  assert.equal(torchAndBattery!.steps[1].action, 'check_battery');
+
+  const sanitized = sanitizeCloudMicroSteps([
+    { action: 'exec_shell', label: 'bad', args: { cmd: 'rm -rf /' } },
+    { action: 'open_app', label: 'Open YouTube', args: { app: 'youtube' } },
+    { action: 'set_timer', label: '20m timer', args: { seconds: 1200 } },
+  ]);
+  assert.equal(sanitized.length, 2);
+  assert.equal(sanitized[0].action, 'open_app');
+  assert.equal(sanitized[1].action, 'set_timer');
+});
+
+test('apiKeysStore exports/imports JSON vault and resolves provider-specific keys', async () => {
+  const { exportApiKeysJson, parseApiKeysJson, resolveApiKeyForRequest } = await import('./apiKeysStore');
+
+  const vault = {
+    gemini: 'AIza-demo-gemini',
+    openrouter: 'sk-or-demo-router',
+    nvidia: 'nvapi-demo-nim',
+    groq: 'gsk-demo-groq',
+  };
+
+  const json = exportApiKeysJson(vault);
+  const restored = parseApiKeysJson(json);
+  assert.deepEqual(restored, vault);
+
+  assert.equal(resolveApiKeyForRequest('gemini', undefined, vault).key, 'AIza-demo-gemini');
+  assert.equal(resolveApiKeyForRequest('openai', 'https://openrouter.ai/api/v1', vault).source, 'openrouter');
+  assert.equal(resolveApiKeyForRequest('openai', 'https://integrate.api.nvidia.com/v1', vault).source, 'nvidia');
+  assert.equal(resolveApiKeyForRequest('openai', 'https://api.groq.com/openai/v1', vault).source, 'groq');
+});
+
+test('persistence strips legacy localhost defaults and enables safe auto-run by default', async () => {
+  const { migrateState } = await import('./persistence');
+  const legacy = {
+    settings: {
+      needle3: { baseUrl: 'http://127.0.0.1:8081', enabled: true },
+      artemis: { baseUrl: 'http://127.0.0.1:8788', token: '', enabled: true },
+    },
+  };
+  const migrated = migrateState(legacy);
+  assert.equal(migrated.settings.needle3.baseUrl, '');
+  assert.equal(migrated.settings.needle3.mode, 'in-app');
+  assert.equal(migrated.settings.artemis.baseUrl, '');
+  assert.equal(migrated.settings.artemis.mode, 'in-app');
+  assert.equal(migrated.settings.artemis.autoApproveSafeActions, true);
+});
+
 
 

@@ -119,8 +119,8 @@ function validateEndpointUrl(rawUrl: string, allowLoopback: boolean): URL {
 }
 
 // --- Gemini Client Helper ---
-function getGeminiClient(): GoogleGenAI | null {
-  const apiKey = process.env.GEMINI_API_KEY?.trim();
+function getGeminiClient(overrideKey?: string): GoogleGenAI | null {
+  const apiKey = (overrideKey || process.env.GEMINI_API_KEY || '').trim();
   if (!apiKey || apiKey === 'MY_GEMINI_API_KEY') {
     return null;
   }
@@ -132,6 +132,13 @@ function getGeminiClient(): GoogleGenAI | null {
       },
     },
   });
+}
+
+function readUserApiKeyHeader(req: express.Request): string {
+  const raw = req.headers['x-kyros-api-key'];
+  if (typeof raw === 'string') return raw.trim();
+  if (Array.isArray(raw) && typeof raw[0] === 'string') return raw[0].trim();
+  return '';
 }
 
 // --- Real OS CPU Delta Sampling ---
@@ -261,15 +268,16 @@ app.post('/api/ai/test', async (req, res) => {
   const timer = setTimeout(() => controller.abort(), timeout);
 
   try {
+    const userApiKey = readUserApiKeyHeader(req);
     if (provider === 'gemini') {
-      const ai = getGeminiClient();
+      const ai = getGeminiClient(userApiKey);
       if (!ai) {
         clearTimeout(timer);
         return res.status(400).json({
           ok: false,
           provider: 'gemini',
           latencyMs: Date.now() - startedAt,
-          error: 'GEMINI_API_KEY is not configured in server Secrets.',
+          error: 'No Gemini API key configured. Add your key in Settings > API Keys.',
         });
       }
       const candidates = buildGeminiFallbackChain(model);
@@ -392,19 +400,19 @@ app.post('/api/ai/test', async (req, res) => {
     }
 
     if (provider === 'openai') {
-      const apiKey = process.env.OPENAI_API_KEY?.trim();
+      const apiKey = (userApiKey || process.env.OPENAI_API_KEY || '').trim();
       if (!apiKey) {
         clearTimeout(timer);
         return res.status(400).json({
           ok: false,
           provider: 'openai',
           latencyMs: Date.now() - startedAt,
-          error: 'OPENAI_API_KEY is not configured in server environment Secrets.',
+          error: 'No API key configured for OpenRouter / Groq / NVIDIA NIM. Add one in Settings > API Keys.',
         });
       }
-      const resolvedBase = (baseUrl || process.env.OPENAI_BASE_URL || 'https://api.openai.com/v1').replace(/\/+$/, '');
+      const resolvedBase = (baseUrl || process.env.OPENAI_BASE_URL || 'https://openrouter.ai/api/v1').replace(/\/+$/, '');
       const validated = validateEndpointUrl(resolvedBase, false);
-      const targetModel = (model || process.env.OPENAI_MODEL || 'gpt-4o-mini').trim();
+      const targetModel = (model || process.env.OPENAI_MODEL || 'google/gemini-2.5-flash').trim();
       const basePath = validated.pathname.replace(/\/+$/, '');
       const endpoint = `${validated.origin}${basePath.endsWith('/v1') ? basePath : `${basePath}/v1`}/chat/completions`;
 
@@ -506,12 +514,13 @@ app.post('/api/ai/chat', async (req, res) => {
   };
 
   try {
+    const userApiKey = readUserApiKeyHeader(req);
     if (provider === 'gemini') {
-      const ai = getGeminiClient();
+      const ai = getGeminiClient(userApiKey);
       if (!ai) {
         clearTimeout(timer);
         return res.status(400).json({
-          error: 'Gemini API key is not configured. Add GEMINI_API_KEY in Settings > Secrets.',
+          error: 'Gemini API key is not configured. Add your Gemini API key in Settings > API Keys.',
         });
       }
 
@@ -778,17 +787,17 @@ app.post('/api/ai/chat', async (req, res) => {
     }
 
     if (provider === 'openai') {
-      const apiKey = process.env.OPENAI_API_KEY?.trim();
+      const apiKey = (userApiKey || process.env.OPENAI_API_KEY || '').trim();
       if (!apiKey) {
         clearTimeout(timer);
         return res.status(400).json({
-          error: 'OPENAI_API_KEY is not configured in server environment Secrets.',
+          error: 'No API key configured for OpenRouter / Groq / NVIDIA NIM. Add one in Settings > API Keys.',
         });
       }
 
-      const resolvedBase = (payload.baseUrl || process.env.OPENAI_BASE_URL || 'https://api.openai.com/v1').replace(/\/+$/, '');
+      const resolvedBase = (payload.baseUrl || process.env.OPENAI_BASE_URL || 'https://openrouter.ai/api/v1').replace(/\/+$/, '');
       const validated = validateEndpointUrl(resolvedBase, false);
-      const targetModel = (payload.model || process.env.OPENAI_MODEL || 'gpt-4o-mini').trim();
+      const targetModel = (payload.model || process.env.OPENAI_MODEL || 'google/gemini-2.5-flash').trim();
       const basePath = validated.pathname.replace(/\/+$/, '');
       const endpoint = `${validated.origin}${basePath.endsWith('/v1') ? basePath : `${basePath}/v1`}/chat/completions`;
 

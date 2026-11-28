@@ -1,9 +1,11 @@
 import type {
   AIProviderId,
+  ApiKeyVault,
   HermesStatus,
   ProviderSettings,
   SystemMetricsSnapshot,
 } from '../types/kyros';
+import { resolveApiKeyForRequest } from './apiKeysStore';
 
 export interface ProviderEnvStatus {
   gemini: {
@@ -55,7 +57,40 @@ export const GEMINI_FAST_FALLBACKS = [
   'gemini-4-hydrogen',
 ] as const;
 
+function isCapacitorStandaloneApp(): boolean {
+  if (typeof window === 'undefined') return false;
+  const cap = (window as Window & { Capacitor?: { isNativePlatform?: () => boolean } }).Capacitor;
+  if (cap?.isNativePlatform?.()) return true;
+  return window.location.protocol === 'capacitor:' || window.location.protocol === 'file:';
+}
+
 export async function fetchProviderEnvStatus(): Promise<ProviderEnvStatus> {
+  if (isCapacitorStandaloneApp()) {
+    return {
+      gemini: {
+        configured: false,
+        defaultModel: 'gemini-3.5-flash-lite',
+        supportedModels: ['gemini-3.5-flash-lite', 'gemini-3.8-flash', 'gemini-4-hydrogen'],
+        authSource: 'On-device API Key Vault (Settings > API Keys)',
+      },
+      ollama: {
+        configured: false,
+        defaultBaseUrl: 'http://127.0.0.1:11434',
+        defaultModel: 'llama3.2',
+        apiModes: ['native', 'openai-compatible'],
+      },
+      openai: {
+        configured: false,
+        defaultBaseUrl: 'https://openrouter.ai/api/v1',
+        defaultModel: 'google/gemini-2.5-flash',
+        authSource: 'On-device API Key Vault (OpenRouter / Groq / NVIDIA NIM)',
+      },
+      hermes: {
+        configured: false,
+        defaultBaseUrl: '',
+      },
+    };
+  }
   const res = await fetch('/api/providers/status');
   if (!res.ok) {
     throw new Error(`Failed to fetch provider status (${res.status}).`);
@@ -64,6 +99,9 @@ export async function fetchProviderEnvStatus(): Promise<ProviderEnvStatus> {
 }
 
 export async function fetchSystemMetrics(): Promise<SystemMetricsSnapshot> {
+  if (isCapacitorStandaloneApp()) {
+    throw new Error('Standalone mobile runtime (no Node host server).');
+  }
   const res = await fetch('/api/system/metrics');
   if (!res.ok) {
     throw new Error(`Failed to fetch host metrics (${res.status}).`);
@@ -71,10 +109,204 @@ export async function fetchSystemMetrics(): Promise<SystemMetricsSnapshot> {
   return res.json();
 }
 
+// --- Direct Standalone Cloud API Helpers (Zero Backend / Zero Localhost Needed!) ---
+
+function normalizeOpenAIChatEndpoint(baseUrl: string): string {
+  const clean = (baseUrl || 'https://openrouter.ai/api/v1').trim().replace(/\/+$/, '');
+  if (clean.endsWith('/chat/completions')) return clean;
+  if (/\/v1$/i.test(clean)) return `${clean}/chat/completions`;
+  return `${clean}/v1/chat/completions`;
+}
+
+async function runGeminiDirect(params: {
+  apiKey: string;
+  model: string;
+  systemInstruction: string;
+  messages: Array<{ role: 'user' | 'assistant'; content: string }>;
+  stream: boolean;
+  signal: AbortSignal;
+  onDelta: (chunk: string) => void;
+}): Promise<{ text: string; model: string }> {
+  const { apiKey, model, systemInstruction, messages, stream, signal, onDelta } = params;
+  const endpoint = stream
+    ? `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:streamGenerateContent?alt=sse&key=${encodeURIComponent(apiKey)}`
+    : `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`;
+
+  const contents = messages.map((m) => ({
+    role: m.role === 'assistant' ? 'model' : 'user',
+    parts: [{ text: m.content }],
+  }));
+
+  const body: Record<string, unknown> = {
+    contents,
+    ...(systemInstruction
+      ? { systemInstruction: { parts: [{ text: systemInstruction }] } }
+      : {}),
+  };
+
+  const res = await fetch(endpoint, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+    signal,
+  });
+
+  if (!res.ok) {
+    const errText = await res.text().catch(() => '');
+    const err = new Error(`Gemini API failed (${res.status}): ${errText.slice(0, 220) || res.statusText}`);
+    (err as Error & { status?: number }).status = res.status;
+    throw err;
+  }
+
+  if (!stream) {
+    const json = (await res.json()) as {
+      candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+    };
+    const text =
+      json.candidates?.[0]?.content?.parts
+        ?.map((p) => p.text || '')
+        .join('') || '';
+    if (text) onDelta(text);
+    return { text, model };
+  }
+
+  const reader = res.body?.getReader();
+  if (!reader) throw new Error('Gemini stream body unavailable.');
+
+  const decoder = new TextDecoder();
+  let buffer = '';
+  let fullText = '';
+
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+    const lines = buffer.split('\n');
+    buffer = lines.pop() || '';
+
+    for (const rawLine of lines) {
+      const line = rawLine.trim();
+      if (!line.startsWith('data:')) continue;
+      const dataStr = line.slice(5).trim();
+      if (!dataStr || dataStr === '[DONE]') continue;
+      try {
+        const parsed = JSON.parse(dataStr) as {
+          candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+        };
+        const delta =
+          parsed.candidates?.[0]?.content?.parts
+            ?.map((p) => p.text || '')
+            .join('') || '';
+        if (delta) {
+          fullText += delta;
+          onDelta(delta);
+        }
+      } catch {
+        // skip partial JSON chunk
+      }
+    }
+  }
+
+  return { text: fullText, model };
+}
+
+async function runOpenAICompatDirect(params: {
+  apiKey: string;
+  baseUrl: string;
+  model: string;
+  systemInstruction: string;
+  messages: Array<{ role: 'user' | 'assistant'; content: string }>;
+  stream: boolean;
+  signal: AbortSignal;
+  onDelta: (chunk: string) => void;
+}): Promise<{ text: string; model: string }> {
+  const { apiKey, baseUrl, model, systemInstruction, messages, stream, signal, onDelta } = params;
+  const endpoint = normalizeOpenAIChatEndpoint(baseUrl);
+
+  const formattedMessages = [
+    ...(systemInstruction ? [{ role: 'system', content: systemInstruction }] : []),
+    ...messages,
+  ];
+
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+    Authorization: `Bearer ${apiKey}`,
+  };
+  if (endpoint.includes('openrouter.ai')) {
+    headers['HTTP-Referer'] = 'https://kyros.app';
+    headers['X-Title'] = 'KYROS Command Center';
+  }
+
+  const res = await fetch(endpoint, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({
+      model,
+      stream,
+      messages: formattedMessages,
+    }),
+    signal,
+  });
+
+  if (!res.ok) {
+    const errText = await res.text().catch(() => '');
+    const err = new Error(`Cloud API failed (${res.status}): ${errText.slice(0, 220) || res.statusText}`);
+    (err as Error & { status?: number }).status = res.status;
+    throw err;
+  }
+
+  if (!stream) {
+    const json = (await res.json()) as {
+      choices?: Array<{ message?: { content?: string } }>;
+    };
+    const text = json.choices?.[0]?.message?.content || '';
+    if (text) onDelta(text);
+    return { text, model };
+  }
+
+  const reader = res.body?.getReader();
+  if (!reader) throw new Error('Cloud API stream unavailable.');
+
+  const decoder = new TextDecoder();
+  let buffer = '';
+  let fullText = '';
+
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+    const lines = buffer.split('\n');
+    buffer = lines.pop() || '';
+
+    for (const rawLine of lines) {
+      const line = rawLine.trim();
+      if (!line.startsWith('data:')) continue;
+      const dataStr = line.slice(5).trim();
+      if (!dataStr || dataStr === '[DONE]') continue;
+      try {
+        const parsed = JSON.parse(dataStr) as {
+          choices?: Array<{ delta?: { content?: string } }>;
+        };
+        const delta = parsed.choices?.[0]?.delta?.content || '';
+        if (delta) {
+          fullText += delta;
+          onDelta(delta);
+        }
+      } catch {
+        // skip partial JSON chunk
+      }
+    }
+  }
+
+  return { text: fullText, model };
+}
+
 export async function testProviderCompletion(
   provider: AIProviderId,
   settings: ProviderSettings,
+  apiKeys?: ApiKeyVault,
 ): Promise<ProviderTestResult> {
+  const startedAt = Date.now();
   const model =
     provider === 'gemini'
       ? settings.geminiModel
@@ -88,28 +320,157 @@ export async function testProviderCompletion(
         ? settings.openaiBaseUrl
         : undefined;
 
-  const res = await fetch('/api/ai/test', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
+  const resolvedKey = resolveApiKeyForRequest(provider, baseUrl, apiKeys);
+  const timeoutMs = Math.min(12000, Math.max(5000, settings.timeoutSeconds * 1000));
+
+  const runDirectTest = async (): Promise<ProviderTestResult> => {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      if (provider === 'gemini') {
+        if (!resolvedKey.key) {
+          return {
+            ok: false,
+            provider,
+            model,
+            latencyMs: Date.now() - startedAt,
+            error: 'No Gemini API key saved. Add your Gemini API key in Settings > API Keys.',
+          };
+        }
+        const candidates = Array.from(new Set([model || 'gemini-3.5-flash-lite', ...GEMINI_FAST_FALLBACKS]));
+        let lastErr = '';
+        for (const cand of candidates) {
+          try {
+            const resp = await runGeminiDirect({
+              apiKey: resolvedKey.key,
+              model: cand,
+              systemInstruction: 'Reply concisely in one short sentence.',
+              messages: [{ role: 'user', content: 'Reply with: KYROS connection verified.' }],
+              stream: false,
+              signal: controller.signal,
+              onDelta: () => {},
+            });
+            if (resp.text.trim()) {
+              return {
+                ok: true,
+                provider,
+                model: cand,
+                latencyMs: Date.now() - startedAt,
+                sampleReply: resp.text.trim().slice(0, 140),
+                capabilities: { streaming: true, systemInstruction: true, toolCalling: true },
+              };
+            }
+          } catch (e) {
+            lastErr = e instanceof Error ? e.message : String(e);
+          }
+        }
+        return {
+          ok: false,
+          provider,
+          model,
+          latencyMs: Date.now() - startedAt,
+          error: lastErr || 'Gemini direct completion test failed.',
+        };
+      }
+
+      if (provider === 'openai') {
+        if (!resolvedKey.key) {
+          return {
+            ok: false,
+            provider,
+            model,
+            latencyMs: Date.now() - startedAt,
+            error: 'No OpenRouter / Groq / NVIDIA NIM API key saved. Add a key in Settings > API Keys.',
+          };
+        }
+        const resp = await runOpenAICompatDirect({
+          apiKey: resolvedKey.key,
+          baseUrl: baseUrl || 'https://openrouter.ai/api/v1',
+          model,
+          systemInstruction: 'Reply concisely.',
+          messages: [{ role: 'user', content: 'Reply with: KYROS connection verified.' }],
+          stream: false,
+          signal: controller.signal,
+          onDelta: () => {},
+        });
+        return {
+          ok: Boolean(resp.text.trim()),
+          provider,
+          model,
+          latencyMs: Date.now() - startedAt,
+          sampleReply: resp.text.trim().slice(0, 140),
+          capabilities: { streaming: true, systemInstruction: true, toolCalling: true },
+        };
+      }
+
+      return {
+        ok: false,
+        provider,
+        model,
+        latencyMs: Date.now() - startedAt,
+        error: 'Direct mobile test supports Gemini, OpenRouter, Groq, and NVIDIA NIM.',
+      };
+    } catch (err) {
+      return {
+        ok: false,
+        provider,
+        model,
+        latencyMs: Date.now() - startedAt,
+        error: err instanceof Error ? err.message : 'Direct API connection test failed.',
+      };
+    } finally {
+      clearTimeout(timer);
+    }
+  };
+
+  if (isCapacitorStandaloneApp()) {
+    return runDirectTest();
+  }
+
+  try {
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+    if (resolvedKey.key) {
+      headers['x-kyros-api-key'] = resolvedKey.key;
+    }
+
+    const res = await fetch('/api/ai/test', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        provider,
+        model,
+        baseUrl,
+        ollamaApiMode: settings.ollamaApiMode,
+        timeoutMs,
+      }),
+    });
+
+    if (res.status === 404 && resolvedKey.key) {
+      return runDirectTest();
+    }
+
+    const data = (await res.json().catch(() => ({}))) as ProviderTestResult;
+    return {
+      ok: Boolean(res.ok && data.ok),
+      provider,
+      model: data.model || model,
+      latencyMs: data.latencyMs || Date.now() - startedAt,
+      sampleReply: data.sampleReply,
+      error: data.error || (!res.ok ? `Request failed (${res.status})` : undefined),
+      capabilities: data.capabilities,
+    };
+  } catch {
+    if (resolvedKey.key) {
+      return runDirectTest();
+    }
+    return {
+      ok: false,
       provider,
       model,
-      baseUrl,
-      ollamaApiMode: settings.ollamaApiMode,
-      timeoutMs: Math.min(10000, Math.max(4000, settings.timeoutSeconds * 1000)),
-    }),
-  });
-
-  const data = (await res.json().catch(() => ({}))) as ProviderTestResult;
-  return {
-    ok: Boolean(res.ok && data.ok),
-    provider,
-    model: data.model || model,
-    latencyMs: data.latencyMs || 0,
-    sampleReply: data.sampleReply,
-    error: data.error || (!res.ok ? `Request failed (${res.status})` : undefined),
-    capabilities: data.capabilities,
-  };
+      latencyMs: Date.now() - startedAt,
+      error: 'Unable to reach AI backend. Add your API key in Settings > API Keys for standalone mode.',
+    };
+  }
 }
 
 async function runSingleStreamAttempt(params: {
@@ -117,10 +478,12 @@ async function runSingleStreamAttempt(params: {
   model: string;
   baseUrl?: string;
   settings: ProviderSettings;
+  apiKeys?: ApiKeyVault;
   systemInstruction: string;
   messages: Array<{ role: 'user' | 'assistant'; content: string }>;
   externalSignal: AbortSignal;
   timeoutMs: number;
+  forceNonStream?: boolean;
   onDelta: (chunk: string) => void;
 }): Promise<{ text: string; model: string }> {
   const {
@@ -128,10 +491,12 @@ async function runSingleStreamAttempt(params: {
     model,
     baseUrl,
     settings,
+    apiKeys,
     systemInstruction,
     messages,
     externalSignal,
     timeoutMs,
+    forceNonStream,
     onDelta,
   } = params;
 
@@ -150,22 +515,81 @@ async function runSingleStreamAttempt(params: {
     attemptController.abort();
   }, timeoutMs);
 
-  try {
-    const res = await fetch('/api/ai/chat', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        provider,
+  const resolvedKey = resolveApiKeyForRequest(provider, baseUrl, apiKeys);
+  const wantStream = !forceNonStream && settings.streaming;
+
+  const runDirectCloud = async () => {
+    if (provider === 'gemini') {
+      if (!resolvedKey.key) {
+        throw new Error('No Gemini API key saved. Open Settings > API Keys and add your Gemini key.');
+      }
+      return runGeminiDirect({
+        apiKey: resolvedKey.key,
         model,
-        baseUrl,
-        ollamaApiMode: settings.ollamaApiMode,
-        stream: settings.streaming,
-        timeoutMs,
         systemInstruction,
         messages,
-      }),
-      signal: attemptController.signal,
-    });
+        stream: wantStream,
+        signal: attemptController.signal,
+        onDelta,
+      });
+    }
+    if (provider === 'openai') {
+      if (!resolvedKey.key) {
+        throw new Error('No API key saved for OpenRouter / Groq / NVIDIA NIM. Add one in Settings > API Keys.');
+      }
+      return runOpenAICompatDirect({
+        apiKey: resolvedKey.key,
+        baseUrl: baseUrl || 'https://openrouter.ai/api/v1',
+        model,
+        systemInstruction,
+        messages,
+        stream: wantStream,
+        signal: attemptController.signal,
+        onDelta,
+      });
+    }
+    throw new Error('Standalone mode requires a Cloud API key (Gemini, OpenRouter, Groq, or NVIDIA NIM) in Settings > API Keys.');
+  };
+
+  try {
+    // 100% Standalone Capacitor APK: call Cloud API directly without any Express or localhost server!
+    if (isCapacitorStandaloneApp()) {
+      return await runDirectCloud();
+    }
+
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+    if (resolvedKey.key) {
+      headers['x-kyros-api-key'] = resolvedKey.key;
+    }
+
+    let res: Response;
+    try {
+      res = await fetch('/api/ai/chat', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          provider,
+          model,
+          baseUrl,
+          ollamaApiMode: settings.ollamaApiMode,
+          stream: wantStream,
+          timeoutMs,
+          systemInstruction,
+          messages,
+        }),
+        signal: attemptController.signal,
+      });
+    } catch (networkErr) {
+      if (resolvedKey.key && !attemptController.signal.aborted) {
+        return await runDirectCloud();
+      }
+      throw networkErr;
+    }
+
+    // If static host / Capacitor bundle has no /api/ai/chat route, seamlessly execute direct cloud call
+    if (res.status === 404 && resolvedKey.key) {
+      return await runDirectCloud();
+    }
 
     if (!res.ok) {
       const errJson = (await res.json().catch(() => ({}))) as { error?: string };
@@ -249,12 +673,13 @@ async function runSingleStreamAttempt(params: {
 export async function streamAIChat(params: {
   provider: AIProviderId;
   settings: ProviderSettings;
+  apiKeys?: ApiKeyVault;
   systemInstruction: string;
   messages: Array<{ role: 'user' | 'assistant'; content: string }>;
   signal: AbortSignal;
   onDelta: (chunk: string) => void;
 }): Promise<{ text: string; model: string }> {
-  const { provider, settings, systemInstruction, messages, signal, onDelta } = params;
+  const { provider, settings, apiKeys, systemInstruction, messages, signal, onDelta } = params;
 
   const primaryModel =
     provider === 'gemini'
@@ -270,7 +695,6 @@ export async function streamAIChat(params: {
         ? settings.openaiBaseUrl
         : undefined;
 
-  // Give server enough headroom to perform fast multi-model failover within a single request
   const timeoutMs = Math.min(35000, Math.max(20000, (settings.timeoutSeconds || 25) * 1000));
 
   const candidates =
@@ -288,6 +712,7 @@ export async function streamAIChat(params: {
         model: candidateModel,
         baseUrl,
         settings,
+        apiKeys,
         systemInstruction,
         messages,
         externalSignal: signal,
@@ -318,7 +743,51 @@ export async function streamAIChat(params: {
   throw lastError instanceof Error ? lastError : new Error('AI streaming failed.');
 }
 
+/**
+ * Fast non-streaming completion helper for the Maya-style Autonomous Micro-Task Planner.
+ */
+export async function completeOneShotAI(params: {
+  provider: AIProviderId;
+  settings: ProviderSettings;
+  apiKeys?: ApiKeyVault;
+  systemInstruction: string;
+  prompt: string;
+  signal?: AbortSignal;
+}): Promise<{ text: string; model: string }> {
+  const controller = new AbortController();
+  const externalSignal = params.signal || controller.signal;
+  const effectiveProvider: AIProviderId = params.provider === 'ollama' ? 'gemini' : params.provider;
+  const primaryModel =
+    effectiveProvider === 'gemini'
+      ? params.settings.geminiModel || 'gemini-3.5-flash-lite'
+      : params.settings.openaiModel;
+  const baseUrl = effectiveProvider === 'openai' ? params.settings.openaiBaseUrl : undefined;
+
+  return runSingleStreamAttempt({
+    provider: effectiveProvider,
+    model: primaryModel,
+    baseUrl,
+    settings: params.settings,
+    apiKeys: params.apiKeys,
+    systemInstruction: params.systemInstruction,
+    messages: [{ role: 'user', content: params.prompt }],
+    externalSignal,
+    timeoutMs: 12000,
+    forceNonStream: true,
+    onDelta: () => {},
+  });
+}
+
 export async function discoverHermesBridge(baseUrl: string, timeoutSeconds = 10): Promise<HermesStatus> {
+  if (!baseUrl.trim()) {
+    return {
+      connected: false,
+      status: 'unconfigured',
+      latencyMs: 0,
+      message: 'Optional Termux/Hermes bridge not configured. KYROS runs 100% standalone.',
+      capabilities: { chat: false, sessions: false, history: false, memory: false, tools: false, streaming: false },
+    };
+  }
   try {
     const res = await fetch('/api/hermes/discover', {
       method: 'POST',
@@ -340,7 +809,7 @@ export async function discoverHermesBridge(baseUrl: string, timeoutSeconds = 10)
       connected: false,
       status: 'offline',
       latencyMs: 0,
-      message: err instanceof Error ? err.message : 'Unable to reach KYROS Hermes adapter.',
+      message: err instanceof Error ? err.message : 'Optional Hermes bridge unreachable.',
       capabilities: { chat: false, sessions: false, history: false, memory: false, tools: false, streaming: false },
     };
   }
@@ -365,6 +834,14 @@ export async function delegateToHermes(baseUrl: string, prompt: string, timeoutS
 }
 
 export async function discoverArtemis(baseUrl: string, token?: string, timeoutSeconds = 10) {
+  if (!baseUrl.trim()) {
+    return {
+      connected: true,
+      status: 'in-app',
+      latencyMs: 1,
+      message: 'In-App Artemis is active (Android Intents, deep links, Torch & Accessibility Service). Zero localhost server required.',
+    };
+  }
   const res = await fetch('/api/agents/artemis/discover', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },

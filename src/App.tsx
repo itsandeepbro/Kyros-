@@ -55,7 +55,9 @@ import { StreamingTTSEngine } from './core/speechEngine';
 import {
   buildJarvisAppOpenReply,
   buildJarvisBatteryReply,
+  buildJarvisMicroTaskReply,
   buildJarvisTimerReply,
+  buildJarvisTorchReply,
 } from './core/jarvisReplies';
 import {
   buildGenericScreenPlaybook,
@@ -66,10 +68,23 @@ import {
   executeAccessibilityPlaybook,
   isAccessibilityEnabled,
   openAppByPackage,
+  openIntentUrl,
   performGlobalAction,
   requestAccessibilityPermission,
+  setDeviceTorch,
   type InAppPlaybook,
 } from './core/accessibilityBridge';
+import {
+  EMPTY_API_KEY_VAULT,
+  loadApiKeys,
+  loadApiKeysSync,
+  saveApiKeys,
+} from './core/apiKeysStore';
+import {
+  planMicroTasks,
+  type MicroTaskStep,
+  type MicroTaskStepOutcome,
+} from './core/microTaskEngine';
 import { useKyrosVoice } from './hooks/useKyrosVoice';
 import {
   formatBytes,
@@ -79,7 +94,7 @@ import {
 import {
   createInitialSeedState,
   loadPersistedState,
-  parseBackup,
+  parseBackupWithKeys,
   savePersistedState,
   serializeBackup,
   type PersistedAppState,
@@ -98,6 +113,7 @@ import {
 import type {
   ActiveOperation,
   AIProviderId,
+  ApiKeyVault,
   ApprovalRequest,
   HermesStatus,
   KyrosCoreState,
@@ -153,6 +169,7 @@ const PRIMARY_NAV: Array<{
 
 export default function App() {
   const [state, setState] = useState<PersistedAppState>(() => createInitialSeedState());
+  const [apiKeys, setApiKeys] = useState<ApiKeyVault>(() => loadApiKeysSync());
   const [hydrated, setHydrated] = useState(false);
 
   const [activeTab, setActiveTab] = useState<PrimaryNavTab>('home');
@@ -172,7 +189,7 @@ export default function App() {
     connected: false,
     status: 'unconfigured',
     latencyMs: 0,
-    message: 'Hermes bridge URL is not configured. KYROS operates independently.',
+    message: 'Optional Termux/Hermes bridge not configured. KYROS runs 100% standalone.',
     capabilities: { chat: false, sessions: false, history: false, memory: false, tools: false, streaming: false },
   });
 
@@ -206,12 +223,13 @@ export default function App() {
   const ttsEngineRef = useRef<StreamingTTSEngine | null>(null);
   const runCommandTextRef = useRef<(text: string) => void>(() => {});
 
-  // --- Hydrate from local-first IndexedDB / localStorage ---
+  // --- Hydrate from local-first IndexedDB / localStorage + Capacitor Preferences API Key Vault ---
   useEffect(() => {
     let mounted = true;
-    loadPersistedState().then((loaded) => {
+    Promise.all([loadPersistedState(), loadApiKeys()]).then(([loaded, loadedKeys]) => {
       if (!mounted) return;
       setState(loaded);
+      setApiKeys(loadedKeys);
       if (loaded.conversations[0]?.id) {
         setActiveConversationId(loaded.conversations[0].id);
       }
@@ -220,6 +238,20 @@ export default function App() {
     return () => {
       mounted = false;
     };
+  }, []);
+
+  const handleUpdateApiKeys = useCallback((patch: Partial<ApiKeyVault>) => {
+    setApiKeys((prev) => {
+      const next = { ...EMPTY_API_KEY_VAULT, ...prev, ...patch };
+      void saveApiKeys(next);
+      return next;
+    });
+  }, []);
+
+  const handleReplaceApiKeys = useCallback((nextKeys: ApiKeyVault) => {
+    const clean = { ...EMPTY_API_KEY_VAULT, ...nextKeys };
+    setApiKeys(clean);
+    void saveApiKeys(clean);
   }, []);
 
   // --- Debounced Persistence Save ---
@@ -577,6 +609,7 @@ export default function App() {
         const result = await streamAIChat({
           provider,
           settings: state.settings.providers,
+          apiKeys,
           systemInstruction: buildSystemInstruction(),
           messages: [...priorMessages, { role: 'user', content: cleanInput }],
           signal: controller.signal,
@@ -700,6 +733,7 @@ export default function App() {
     },
     [
       activeConversationId,
+      apiKeys,
       hermesStatus.connected,
       state.conversations,
       state.settings.providers,
@@ -1066,8 +1100,10 @@ export default function App() {
         }
       }
 
-      // ARTEMIS & In-App Android Accessibility Automation (T2 Approval Gate!)
+      // IN-APP ARTEMIS AUTOMATION (Runs directly without T2 popup when autoApproveSafeActions is ON!)
       if (parsed.route === 'ARTEMIS') {
+        const autoRunSafe = state.settings.artemis?.autoApproveSafeActions !== false;
+
         if (parsed.intent === 'in_app_action') {
           const actionType = String(parsed.payload?.actionType || 'generic_click');
           let playbook: InAppPlaybook;
@@ -1084,6 +1120,51 @@ export default function App() {
             playbook = buildGenericScreenPlaybook(parsed.raw, parsed.target);
           }
 
+          if (autoRunSafe) {
+            const opId = uid('op-artemis');
+            setCoreState('executing');
+            setActiveOps((prev) => [
+              ...prev,
+              { id: opId, label: `Artemis: ${playbook.title}`, kind: 'artemis', startedAt, cancellable: false },
+            ]);
+            try {
+              const result = await executeAccessibilityPlaybook(playbook, {
+                artemisBaseUrl: state.settings.artemis?.baseUrl,
+                artemisToken: state.settings.artemis?.token,
+              });
+              const chatMsg = [
+                `Certainly, Sir. ${result.message}`,
+                ...(result.fallbackUrl ? ['', `[${result.fallbackLabel || 'Open link'}](${result.fallbackUrl})`] : []),
+              ].join('\n');
+              appendConsole(result.message);
+              appendChatExchange(parsed.raw, chatMsg, `Certainly, Sir. ${playbook.title}.`);
+              setBannerNotice({
+                title: 'In-App Artemis Executed',
+                body: result.message,
+                tone: result.ok ? 'cyan' : 'amber',
+                linkUrl: result.fallbackUrl,
+                linkLabel: result.fallbackLabel,
+              });
+              logHistory({
+                category: 'artemis',
+                title: playbook.title,
+                detail: `${result.mode}: ${result.message}`,
+                riskLevel: 'T1',
+                status: result.ok ? 'success' : 'error',
+                durationMs: Date.now() - startedAt,
+              });
+              if (state.settings.voice.ttsEnabled) {
+                speakText(`Certainly, Sir. ${playbook.title}.`);
+              }
+            } finally {
+              setActiveOps((prev) => prev.filter((o) => o.id !== opId));
+              if (!ttsEngineRef.current?.isSpeaking()) {
+                setCoreState('idle');
+              }
+            }
+            return;
+          }
+
           enqueueApproval({
             title: playbook.title,
             action: 'Artemis In-App Automation',
@@ -1096,16 +1177,27 @@ export default function App() {
           return;
         }
 
-        enqueueApproval({
-          title: `Artemis Automation: ${(parsed.target || parsed.raw).slice(0, 48)}`,
-          action: 'Artemis Workflow Delegation',
-          target: state.settings.artemis?.baseUrl || 'Artemis Agent Bridge',
-          expectedEffect: `Delegates "${parsed.target || parsed.raw}" to Artemis device automation agent.`,
-          riskLevel: 'T2',
-          payload: { prompt: parsed.target || parsed.raw },
-        });
-        appendConsole('Queued Artemis delegation for explicit T2 approval.');
-        return;
+        // Explicit /artemis <goal> -> run via In-App Autonomous Micro-Task Planner directly when autoRunSafe is ON
+        if (autoRunSafe) {
+          parsed = {
+            ...parsed,
+            route: 'DIRECT',
+            riskLevel: 'T1',
+            intent: 'micro_task_plan',
+            payload: { goal: parsed.target || parsed.raw, forceCloudPlanner: true },
+          };
+        } else {
+          enqueueApproval({
+            title: `Artemis Automation: ${(parsed.target || parsed.raw).slice(0, 48)}`,
+            action: 'Artemis Workflow Delegation',
+            target: state.settings.artemis?.baseUrl || 'In-App Artemis Engine',
+            expectedEffect: `Executes "${parsed.target || parsed.raw}" via In-App Artemis.`,
+            riskLevel: 'T2',
+            payload: { prompt: parsed.target || parsed.raw },
+          });
+          appendConsole('Queued Artemis workflow for explicit T2 approval.');
+          return;
+        }
       }
 
       // HERMES Delegation
@@ -1208,6 +1300,223 @@ export default function App() {
           appendChatExchange(parsed.raw, jarvis.chatMarkdown, jarvis.spokenText);
           setBannerNotice({ title: 'Timer Active', body: jarvis.bannerText, tone: 'cyan' });
           if (state.settings.voice.ttsEnabled) speakText(jarvis.spokenText);
+          break;
+        }
+        case 'toggle_torch': {
+          const wantOn = parsed.payload?.enabled !== false;
+          const torchRes = await setDeviceTorch(wantOn);
+          const jarvis = buildJarvisTorchReply(wantOn, torchRes.ok, torchRes.message);
+          appendConsole(jarvis.bannerText);
+          appendChatExchange(parsed.raw, jarvis.chatMarkdown, jarvis.spokenText);
+          setBannerNotice({
+            title: torchRes.ok ? `Torch ${wantOn ? 'ON' : 'OFF'}` : 'Device Torch',
+            body: jarvis.bannerText,
+            tone: torchRes.ok ? 'cyan' : 'amber',
+          });
+          if (state.settings.voice.ttsEnabled) speakText(jarvis.spokenText);
+          break;
+        }
+        case 'micro_task_plan': {
+          const goal = String(parsed.payload?.goal || parsed.target || parsed.raw);
+          const offlineClauses = Array.isArray(parsed.payload?.offlineClauses)
+            ? (parsed.payload?.offlineClauses as string[])
+            : undefined;
+          const forceCloudPlanner = Boolean(parsed.payload?.forceCloudPlanner);
+          const opId = uid('op-micro');
+
+          setActiveOps((prev) => [
+            ...prev,
+            { id: opId, label: `Autonomous Plan: ${goal.slice(0, 34)}`, kind: 'artemis', startedAt, cancellable: false },
+          ]);
+
+          try {
+            const plan = await planMicroTasks({
+              goal,
+              offlineClauses,
+              forceCloudPlanner,
+              provider: state.settings.providers.activeProvider,
+              providerSettings: state.settings.providers,
+              apiKeys,
+            });
+
+            const outcomes: MicroTaskStepOutcome[] = [];
+
+            const runOneMicroStep = async (step: MicroTaskStep): Promise<MicroTaskStepOutcome> => {
+              switch (step.action) {
+                case 'open_app': {
+                  const appId = typeof step.args.appId === 'string' ? step.args.appId : undefined;
+                  const matched = appId ? ALLOWLISTED_WEB_APPS.find((a) => a.id === appId) : undefined;
+                  const url = String(step.args.url || matched?.url || '');
+                  const appName = String(step.args.appName || matched?.name || 'App');
+                  const pkg = typeof step.args.packageName === 'string' ? step.args.packageName : matched?.packageName;
+                  const openedNative = pkg ? await openAppByPackage(pkg) : false;
+                  if (!openedNative && url) {
+                    await openIntentUrl(url);
+                  }
+                  return {
+                    stepId: step.id,
+                    label: step.label,
+                    ok: Boolean(openedNative || url),
+                    summary: openedNative ? `Launched ${appName} natively.` : `Opened ${appName}.`,
+                    linkUrl: url || undefined,
+                    linkLabel: `Open ${appName}`,
+                  };
+                }
+                case 'youtube_search': {
+                  const query = String(step.args.query || goal);
+                  const url = `https://www.youtube.com/results?search_query=${encodeURIComponent(query)}`;
+                  await openIntentUrl(url);
+                  return {
+                    stepId: step.id,
+                    label: step.label,
+                    ok: true,
+                    summary: `Searching YouTube for "${query}".`,
+                    linkUrl: url,
+                    linkLabel: `YouTube: ${query}`,
+                  };
+                }
+                case 'web_search': {
+                  const query = String(step.args.query || goal);
+                  const url = `https://www.google.com/search?q=${encodeURIComponent(query)}`;
+                  await openIntentUrl(url);
+                  return {
+                    stepId: step.id,
+                    label: step.label,
+                    ok: true,
+                    summary: `Searching web for "${query}".`,
+                    linkUrl: url,
+                    linkLabel: `Search: ${query}`,
+                  };
+                }
+                case 'set_timer': {
+                  const secs = Math.max(10, Number(step.args.seconds) || 300);
+                  const minsLabel = secs >= 60 ? `${Math.round(secs / 60)}-minute` : `${secs}-second`;
+                  setFocusTimer({
+                    running: true,
+                    mode: 'focus',
+                    totalSeconds: secs,
+                    remainingSeconds: secs,
+                    selectedTaskId: '',
+                  });
+                  return {
+                    stepId: step.id,
+                    label: step.label,
+                    ok: true,
+                    summary: `${minsLabel} focus timer started.`,
+                  };
+                }
+                case 'toggle_torch': {
+                  const wantOn = step.args.enabled !== false;
+                  const tRes = await setDeviceTorch(wantOn);
+                  return {
+                    stepId: step.id,
+                    label: step.label,
+                    ok: tRes.ok,
+                    summary: tRes.message,
+                  };
+                }
+                case 'check_battery': {
+                  const tel = await readBrowserTelemetry();
+                  setBrowserTelemetry(tel);
+                  return {
+                    stepId: step.id,
+                    label: step.label,
+                    ok: true,
+                    summary:
+                      tel.batteryLevelPercent !== null
+                        ? `Battery at ${tel.batteryLevelPercent}%${tel.batteryCharging ? ' (charging)' : ''}.`
+                        : 'Battery telemetry checked (browser sandboxed).',
+                  };
+                }
+                case 'take_screenshot': {
+                  const shotOk = await performGlobalAction('TAKE_SCREENSHOT');
+                  return {
+                    stepId: step.id,
+                    label: step.label,
+                    ok: shotOk,
+                    summary: shotOk
+                      ? 'Screenshot captured via Android Accessibility Service.'
+                      : 'System screenshot requires the standalone Android APK.',
+                  };
+                }
+                case 'navigate': {
+                  const tab = String(step.args.tab || 'home');
+                  if (tab.includes(':')) {
+                    const [main, sub] = tab.split(':');
+                    navigateTo(main as PrimaryNavTab, sub as StudySubTab | MoreSubView);
+                  } else {
+                    navigateTo(tab as PrimaryNavTab);
+                  }
+                  return {
+                    stepId: step.id,
+                    label: step.label,
+                    ok: true,
+                    summary: `Opened ${tab}.`,
+                  };
+                }
+                case 'start_study': {
+                  startFocusForTask();
+                  return {
+                    stepId: step.id,
+                    label: step.label,
+                    ok: true,
+                    summary: 'Focus Room study session started.',
+                  };
+                }
+                case 'in_app_action': {
+                  const actType = String(step.args.actionType || '');
+                  const pb =
+                    actType === 'youtube_subscribe'
+                      ? buildYouTubeSubscribePlaybook(String(step.args.channel || step.args.target || 'YouTube'))
+                      : actType === 'instagram_follow'
+                        ? buildInstagramFollowPlaybook(String(step.args.username || step.args.target || 'instagram'))
+                        : buildGenericScreenPlaybook(step.label, String(step.args.target || ''));
+                  const res = await executeAccessibilityPlaybook(pb);
+                  return {
+                    stepId: step.id,
+                    label: step.label,
+                    ok: res.ok,
+                    summary: res.message,
+                    linkUrl: res.fallbackUrl,
+                    linkLabel: res.fallbackLabel,
+                  };
+                }
+                case 'speak': {
+                  const text = String(step.args.text || step.label);
+                  return {
+                    stepId: step.id,
+                    label: step.label,
+                    ok: true,
+                    summary: text,
+                  };
+                }
+              }
+            };
+
+            // Execute each micro-task sequentially
+            for (const step of plan.steps) {
+              setActiveOps((prev) =>
+                prev.map((o) => (o.id === opId ? { ...o, label: `Step: ${step.label}` } : o)),
+              );
+              const outcome = await runOneMicroStep(step);
+              outcomes.push(outcome);
+            }
+
+            const jarvis = buildJarvisMicroTaskReply(goal, outcomes);
+            const firstLink = outcomes.find((o) => o.linkUrl);
+            appendConsole(jarvis.bannerText);
+            appendChatExchange(parsed.raw, jarvis.chatMarkdown, jarvis.spokenText);
+            setBannerNotice({
+              title: `Autonomous Execution (${plan.plannerSource === 'cloud-ai' ? 'Cloud Planner' : 'In-App Needle 3'})`,
+              body: jarvis.bannerText,
+              tone: 'cyan',
+              linkUrl: firstLink?.linkUrl,
+              linkLabel: firstLink?.linkLabel,
+            });
+            if (state.settings.voice.ttsEnabled) speakText(jarvis.spokenText);
+          } finally {
+            setActiveOps((prev) => prev.filter((o) => o.id !== opId));
+          }
           break;
         }
         case 'take_screenshot': {
@@ -1340,7 +1649,10 @@ export default function App() {
           if (targetUrl) {
             const openedNative = !searchQuery && packageName ? await openAppByPackage(packageName) : false;
             if (!openedNative) {
-              launchExternalUrl(targetUrl);
+              const launchedIntent = await openIntentUrl(targetUrl);
+              if (!launchedIntent) {
+                launchExternalUrl(targetUrl);
+              }
             }
 
             const jarvis = buildJarvisAppOpenReply({
@@ -1395,11 +1707,12 @@ export default function App() {
       }, 260);
     },
     [
+      apiKeys,
       state.study,
       state.files,
       state.settings.hermes,
       state.settings.artemis,
-      state.settings.providers.activeProvider,
+      state.settings.providers,
       state.settings.voice.ttsEnabled,
       enqueueApproval,
       appendChatExchange,
@@ -2426,9 +2739,12 @@ export default function App() {
                   <SettingsView
                     settings={state.settings}
                     studyProfile={state.study.profile}
+                    apiKeys={apiKeys}
                     envStatus={envStatus}
                     hermesStatus={hermesStatus}
                     accessibilityEnabled={accessibilityEnabled}
+                    onUpdateApiKeys={handleUpdateApiKeys}
+                    onReplaceApiKeys={handleReplaceApiKeys}
                     onUpdateSettings={(patch) =>
                       setState((prev) => ({ ...prev, settings: { ...prev.settings, ...patch } }))
                     }
@@ -2487,13 +2803,16 @@ export default function App() {
                     onTestArtemis={() => void handleTestArtemis()}
                     onRequestAccessibility={() => void handleRequestAccessibility()}
                     onExportBackup={() => {
-                      triggerJsonDownload(`kyros-backup-${getTodayIso()}.json`, serializeBackup(state));
+                      triggerJsonDownload(`kyros-backup-${getTodayIso()}.json`, serializeBackup(state, apiKeys));
                     }}
                     onImportBackup={(jsonText) => {
-                      const restored = parseBackup(jsonText);
-                      setState(restored);
-                      if (restored.conversations[0]?.id) {
-                        setActiveConversationId(restored.conversations[0].id);
+                      const restored = parseBackupWithKeys(jsonText);
+                      setState(restored.state);
+                      if (restored.apiKeys) {
+                        handleReplaceApiKeys(restored.apiKeys);
+                      }
+                      if (restored.state.conversations[0]?.id) {
+                        setActiveConversationId(restored.state.conversations[0].id);
                       }
                     }}
                     onRequestResetWorkspace={() =>

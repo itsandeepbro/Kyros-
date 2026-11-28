@@ -156,12 +156,21 @@ export async function defaultProviderExecutor(params: ProviderExecParams): Promi
     };
   }
 
-  // OpenAI-compatible
-  const apiKey = process.env.OPENAI_API_KEY?.trim();
-  if (!apiKey) {
-    throw new Error('OPENAI_API_KEY is not configured in server Secrets.');
-  }
+  // OpenAI-compatible (resolves provider-specific server Secrets dynamically)
   const base = (process.env.OPENAI_BASE_URL || 'https://api.openai.com/v1').replace(/\/+$/, '');
+  const lowerBase = base.toLowerCase();
+  const apiKey =
+    (lowerBase.includes('openrouter.ai') ? process.env.OPENROUTER_API_KEY?.trim() : undefined) ||
+    (lowerBase.includes('groq.com') ? process.env.GROQ_API_KEY?.trim() : undefined) ||
+    (lowerBase.includes('nvidia.com') ? process.env.NVIDIA_NIM_API_KEY?.trim() : undefined) ||
+    process.env.OPENAI_API_KEY?.trim() ||
+    process.env.CUSTOM_AI_API_KEY?.trim() ||
+    process.env.OPENROUTER_API_KEY?.trim() ||
+    process.env.GROQ_API_KEY?.trim() ||
+    process.env.NVIDIA_NIM_API_KEY?.trim();
+  if (!apiKey) {
+    throw new Error('OpenAI-compatible provider key (OPENAI_API_KEY / OPENROUTER_API_KEY / GROQ_API_KEY / NVIDIA_NIM_API_KEY) is not configured in server Secrets.');
+  }
   const validated = validateSafeEndpointUrl(base, false);
   const model = agent.model || process.env.OPENAI_MODEL || 'gpt-4o-mini';
   const resp = await fetch(`${validated.origin}${validated.pathname.replace(/\/+$/, '')}/chat/completions`, {
@@ -237,7 +246,13 @@ export class MultiAgentOrchestrator {
   getAgentRuntimeStatuses(hermesBridgeUrl?: string): AgentRuntimeStatus[] {
     const agents = this.store.getAgents();
     const hasGemini = Boolean(process.env.GEMINI_API_KEY && process.env.GEMINI_API_KEY !== 'MY_GEMINI_API_KEY');
-    const hasOpenAI = Boolean(process.env.OPENAI_API_KEY?.trim());
+    const hasOpenAI = Boolean(
+      process.env.OPENAI_API_KEY?.trim() ||
+        process.env.OPENROUTER_API_KEY?.trim() ||
+        process.env.GROQ_API_KEY?.trim() ||
+        process.env.NVIDIA_NIM_API_KEY?.trim() ||
+        process.env.CUSTOM_AI_API_KEY?.trim(),
+    );
     const resolvedHermesUrl = (hermesBridgeUrl || process.env.HERMES_BASE_URL || '').trim();
     const hermesWorker = this.store.getOnlineWorkerForCapability('hermes');
     const openCodeWorker = this.store.getOnlineWorkerForCapability('opencode');
