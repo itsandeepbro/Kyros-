@@ -180,3 +180,39 @@ export function buildJarvisMicroTaskReply(
     bannerText: `Completed ${succeeded}/${steps.length} autonomous steps.`,
   };
 }
+
+const NATURAL_OPENINGS = [
+  'Right away.',
+  'Done.',
+  'On it.',
+  'All set.',
+  'Updated.',
+  'Ready for you.',
+];
+
+let openingCursor = 0;
+
+export function pickNaturalOpening(): string {
+  const choice = NATURAL_OPENINGS[openingCursor % NATURAL_OPENINGS.length];
+  openingCursor += 1;
+  return choice;
+}
+
+export function buildNaturalAgentReply(params: {
+  summary: string;
+  details?: string[];
+  spokenOverride?: string;
+}): JarvisReplyBundle {
+  const opener = pickNaturalOpening();
+  const spokenText = params.spokenOverride || `${opener} ${params.summary}`;
+  const chatMarkdown =
+    params.details && params.details.length > 0
+      ? [params.summary, '', ...params.details.map((d) => `- ${d}`)].join('\n')
+      : params.summary;
+  return {
+    spokenText,
+    chatMarkdown,
+    bannerText: params.summary,
+  };
+}
+

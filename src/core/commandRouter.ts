@@ -28,7 +28,22 @@ export interface ParsedCommand {
     | 'micro_task_plan'
     | 'switch_model'
     | 'ai_query'
-    | 'blocked_privileged';
+    | 'blocked_privileged'
+    | 'creator_ideas'
+    | 'creator_seo'
+    | 'creator_calendar_plan'
+    | 'creator_mission_prepare'
+    | 'creator_channel_analyze'
+    | 'creator_pending_tasks'
+    | 'creator_next_upload'
+    | 'daily_task_add'
+    | 'daily_task_list'
+    | 'daily_task_complete'
+    | 'daily_task_reschedule'
+    | 'calendar_schedule'
+    | 'calendar_view'
+    | 'calendar_move'
+    | 'reminder_create';
   target?: string;
   label: string;
   expectedEffect?: string;
@@ -772,16 +787,255 @@ export function routeSingleCommand(input: string, hermesConnected: boolean): Par
     };
   }
 
-  // Direct: Morning briefing
-  if (/^(morning\s+briefing|briefing|daily\s+briefing|status\s+report)$/i.test(normalized)) {
+  // Direct: Morning / Daily briefing (English + Hinglish)
+  if (
+    /^(?:(?:hey\s+)?kyros[\s,.:-]*)?(?:give\s+me\s+|show\s+me\s+|play\s+)?(?:today'?s?\s+)?(?:morning\s+briefing|briefing|daily\s+briefing|status\s+report|aaj\s+ka\s+briefing)$/i.test(
+      normalized,
+    )
+  ) {
     return {
       raw,
       normalized,
       route: 'DIRECT',
       riskLevel: 'T0',
       intent: 'morning_briefing',
-      label: 'Generate live KYROS briefing',
-      routedBy: 'local-js',
+      label: 'Generate KYROS Daily Briefing',
+      routedBy: 'needle3-in-app',
+    };
+  }
+
+  // --- KYROS CREATOR INTELLIGENCE & MAYA MULTI-STEP CREATOR MISSIONS ---
+  const cleanForAgents = stripConversationalPrefix(normalized);
+
+  // Multi-step Creator Mission: "prepare my next YouTube video" / "plan my next video"
+  if (
+    /\b(?:prepare|plan|launch|start)\s+(?:my\s+)?(?:next\s+)?(?:youtube\s+|yt\s+)?video(?:\s+(?:about|on)\s+(.+))?$/i.test(
+      cleanForAgents,
+    ) ||
+    /\b(?:agla|next)\s+video\s+plan\s+karo\b/i.test(cleanForAgents)
+  ) {
+    const topicMatch = cleanForAgents.match(/\b(?:about|on|for)\s+(.+)$/i);
+    return {
+      raw,
+      normalized,
+      route: 'DIRECT',
+      riskLevel: 'T1',
+      intent: 'creator_mission_prepare',
+      target: topicMatch?.[1]?.trim() || '',
+      label: 'MAYA Creator Mission -> Prepare YouTube Video',
+      routedBy: 'needle3-in-app',
+      payload: { topic: topicMatch?.[1]?.trim() || '' },
+    };
+  }
+
+  // Video Idea Generator: "give me 5 video ideas", "create a video idea", "video ideas do"
+  const ideaMatch =
+    cleanForAgents.match(/\b(?:give\s+me|generate|create|suggest|show)\s+(?:(\d+)\s+)?(?:new\s+)?(?:youtube\s+|yt\s+)?(?:(short|long)\s+)?video\s+ideas?(?:\s+(?:about|on|for)\s+(.+))?$/i) ||
+    cleanForAgents.match(/\b(?:a\s+)?video\s+idea(?:\s+(?:about|on|for)\s+(.+))?$/i);
+  if (ideaMatch || /\bvideo\s+ideas?\s+(?:batao|do|chahiye)\b/i.test(cleanForAgents)) {
+    const countNum = ideaMatch?.[1] ? Math.min(8, Math.max(1, Number(ideaMatch[1]))) : /\b(a|one|1)\s+video\s+idea\b/i.test(cleanForAgents) ? 1 : 5;
+    const fmt = ideaMatch?.[2]?.toLowerCase() === 'short' ? 'short' : ideaMatch?.[2]?.toLowerCase() === 'long' ? 'long' : 'mixed';
+    const topicHint =
+      ideaMatch?.[3] || (ideaMatch?.[1] && !/^\d+$/.test(ideaMatch[1]) ? ideaMatch[1] : '') || '';
+    return {
+      raw,
+      normalized,
+      route: 'DIRECT',
+      riskLevel: 'T0',
+      intent: 'creator_ideas',
+      target: topicHint.trim(),
+      label: `Creator Intelligence -> Generate ${countNum} Video Ideas`,
+      routedBy: 'needle3-in-app',
+      payload: { count: countNum, format: fmt, topicHint: topicHint.trim() },
+    };
+  }
+
+  // YouTube SEO Assistant: "create a title for ...", "write my video description", "prepare a title and description"
+  if (
+    /\b(?:create|write|generate|prepare|make)\s+(?:a\s+|my\s+)?(?:youtube\s+|video\s+)?(?:title|description|seo|thumbnail|hashtags?|outline)(?:\s+and\s+(?:description|title|hashtags?|thumbnail))?(?:\s+(?:for|about|on)\s+(.+))?$/i.test(
+      cleanForAgents,
+    )
+  ) {
+    const topicMatch = cleanForAgents.match(/\b(?:for|about|on)\s+(.+)$/i);
+    return {
+      raw,
+      normalized,
+      route: 'DIRECT',
+      riskLevel: 'T0',
+      intent: 'creator_seo',
+      target: topicMatch?.[1]?.trim() || '',
+      label: 'Creator Intelligence -> YouTube SEO Package',
+      routedBy: 'needle3-in-app',
+      payload: { topic: topicMatch?.[1]?.trim() || '' },
+    };
+  }
+
+  // Weekly Content Calendar: "prepare my next week's content calendar"
+  if (/\b(?:prepare|build|create|generate|plan)\s+(?:my\s+)?(?:next\s+week'?s?\s+|weekly\s+)?content\s+calendar\b/i.test(cleanForAgents)) {
+    return {
+      raw,
+      normalized,
+      route: 'DIRECT',
+      riskLevel: 'T1',
+      intent: 'creator_calendar_plan',
+      label: 'Creator Intelligence -> Build Weekly Content Calendar',
+      routedBy: 'needle3-in-app',
+    };
+  }
+
+  // Analyze YouTube Channel / Performance
+  if (/\b(?:analyze\s+(?:my\s+)?(?:youtube|yt)\s+channel|help\s+me\s+improve\s+(?:my\s+)?video\s+performance|youtube\s+analytics)\b/i.test(cleanForAgents)) {
+    return {
+      raw,
+      normalized,
+      route: 'DIRECT',
+      riskLevel: 'T0',
+      intent: 'creator_channel_analyze',
+      label: 'Creator Intelligence -> Channel Analysis',
+      routedBy: 'needle3-in-app',
+    };
+  }
+
+  // Pending video tasks
+  if (/\b(?:show|list|what\s+are)\s+(?:my\s+)?pending\s+(?:video|creator|youtube)\s+tasks\b/i.test(cleanForAgents)) {
+    return {
+      raw,
+      normalized,
+      route: 'DIRECT',
+      riskLevel: 'T0',
+      intent: 'creator_pending_tasks',
+      label: 'Creator Intelligence -> Pending Video Tasks',
+      routedBy: 'needle3-in-app',
+    };
+  }
+
+  // Next upload query: "what is my next upload?"
+  if (/\b(?:what\s+is|when\s+is|show)\s+(?:my\s+)?next\s+(?:video\s+)?upload\b/i.test(cleanForAgents)) {
+    return {
+      raw,
+      normalized,
+      route: 'DIRECT',
+      riskLevel: 'T0',
+      intent: 'creator_next_upload',
+      label: 'Creator Intelligence -> Next Upload Status',
+      routedBy: 'needle3-in-app',
+    };
+  }
+
+  // --- KYROS DAILY TASK AGENT ---
+  if (/^(?:add|create|new)\s+(?:a\s+)?(?:daily\s+)?task(?:\s+to)?\s+(.+)$/i.test(cleanForAgents)) {
+    return {
+      raw,
+      normalized,
+      route: 'DIRECT',
+      riskLevel: 'T1',
+      intent: 'daily_task_add',
+      target: cleanForAgents,
+      label: 'Daily Task Agent -> Add Task',
+      routedBy: 'needle3-in-app',
+      payload: { rawTask: cleanForAgents },
+    };
+  }
+
+  if (/\b(?:what\s+are\s+my\s+important\s+tasks|show\s+my\s+pending\s+tasks|my\s+daily\s+tasks|aaj\s+ke\s+tasks)\b/i.test(cleanForAgents)) {
+    return {
+      raw,
+      normalized,
+      route: 'DIRECT',
+      riskLevel: 'T0',
+      intent: 'daily_task_list',
+      label: 'Daily Task Agent -> Review Tasks',
+      routedBy: 'needle3-in-app',
+      payload: { filter: /important/i.test(cleanForAgents) ? 'important' : 'pending' },
+    };
+  }
+
+  const completeTaskMatch = cleanForAgents.match(
+    /^(?:mark|complete|finish)\s+(?:the\s+|my\s+)?(.+?)(?:\s+task)?(?:\s+as\s+(?:completed|done))?$/i,
+  );
+  if (completeTaskMatch && /\b(task|completed|done)\b/i.test(cleanForAgents)) {
+    return {
+      raw,
+      normalized,
+      route: 'DIRECT',
+      riskLevel: 'T1',
+      intent: 'daily_task_complete',
+      target: completeTaskMatch[1].replace(/\btask\b/gi, '').trim(),
+      label: `Daily Task Agent -> Complete "${completeTaskMatch[1].trim()}"`,
+      routedBy: 'needle3-in-app',
+    };
+  }
+
+  const moveTaskMatch = cleanForAgents.match(
+    /^(?:move|reschedule)\s+(?:my\s+|the\s+)?(?:pending\s+)?(.+?)\s+task\s+to\s+(.+)$/i,
+  );
+  if (moveTaskMatch) {
+    return {
+      raw,
+      normalized,
+      route: 'DIRECT',
+      riskLevel: 'T1',
+      intent: 'daily_task_reschedule',
+      target: moveTaskMatch[1].trim(),
+      label: `Daily Task Agent -> Reschedule "${moveTaskMatch[1].trim()}"`,
+      routedBy: 'needle3-in-app',
+      payload: { keyword: moveTaskMatch[1].trim(), datePhrase: moveTaskMatch[2].trim() },
+    };
+  }
+
+  // --- KYROS CALENDAR AGENT & REMINDERS ---
+  if (/^remind\s+me\s+(.+)$/i.test(cleanForAgents)) {
+    return {
+      raw,
+      normalized,
+      route: 'DIRECT',
+      riskLevel: 'T1',
+      intent: 'reminder_create',
+      target: cleanForAgents,
+      label: 'Reminder Engine -> Create Reminder',
+      routedBy: 'needle3-in-app',
+      payload: { rawReminder: cleanForAgents },
+    };
+  }
+
+  if (/^schedule\s+(.+)$/i.test(cleanForAgents)) {
+    return {
+      raw,
+      normalized,
+      route: 'DIRECT',
+      riskLevel: 'T1',
+      intent: 'calendar_schedule',
+      target: cleanForAgents.replace(/^schedule\s+/i, '').trim(),
+      label: 'Calendar Agent -> Schedule Event',
+      routedBy: 'needle3-in-app',
+      payload: { rawSchedule: cleanForAgents },
+    };
+  }
+
+  if (/\b(?:show|view|open)\s+(?:my\s+)?calendar(?:\s+for\s+this\s+week|\s+today)?\b/i.test(cleanForAgents)) {
+    return {
+      raw,
+      normalized,
+      route: 'DIRECT',
+      riskLevel: 'T0',
+      intent: 'calendar_view',
+      label: 'Calendar Agent -> Open Schedule',
+      routedBy: 'needle3-in-app',
+    };
+  }
+
+  const moveEventMatch = cleanForAgents.match(/^(?:move|reschedule)\s+(?:my\s+|the\s+)?(.+?)\s+to\s+(.+)$/i);
+  if (moveEventMatch && !/\btask\b/i.test(cleanForAgents)) {
+    return {
+      raw,
+      normalized,
+      route: 'DIRECT',
+      riskLevel: 'T1',
+      intent: 'calendar_move',
+      target: moveEventMatch[1].trim(),
+      label: `Calendar Agent -> Move "${moveEventMatch[1].trim()}"`,
+      routedBy: 'needle3-in-app',
+      payload: { keyword: moveEventMatch[1].trim(), datePhrase: moveEventMatch[2].trim() },
     };
   }
 
@@ -798,8 +1052,8 @@ export function routeSingleCommand(input: string, hermesConnected: boolean): Par
     };
   }
 
-  // Direct: Show today's tasks / pending tasks
-  if (/\b(show|list|view|open)\s+(today'?s?\s+|my\s+)?(pending\s+)?tasks\b/i.test(normalized) || normalized === 'tasks') {
+  // Direct: Show today's tasks (preserves existing Study Planner route)
+  if (/\b(show|list|view|open)\s+(today'?s?\s+)(pending\s+)?tasks\b/i.test(normalized) || normalized === 'tasks') {
     return {
       raw,
       normalized,
@@ -846,6 +1100,14 @@ export function routeSingleCommand(input: string, hermesConnected: boolean): Par
   // Direct: Navigate to internal workspace sections
   const navMap: Array<{ re: RegExp; target: string; label: string }> = [
     { re: /^(open\s+)?(home|dashboard)$/i, target: 'home', label: 'Open Home Dashboard' },
+    { re: /^(open\s+)?(my\s+)?command\s+center$/i, target: 'more:command_center', label: 'Open My Command Center' },
+    { re: /^(open\s+)?(creator\s+studio|youtube\s+studio)$/i, target: 'more:creator_studio', label: 'Open Creator Studio' },
+    { re: /^(open\s+)?content\s+calendar$/i, target: 'more:content_calendar', label: 'Open Content Calendar' },
+    { re: /^(open\s+)?creator\s+profile$/i, target: 'more:creator_profile', label: 'Open Creator Profile' },
+    { re: /^(open\s+)?daily\s+tasks$/i, target: 'more:daily_tasks', label: 'Open Daily Tasks' },
+    { re: /^(open\s+)?(calendar|my\s+calendar)$/i, target: 'more:calendar', label: 'Open Calendar Intelligence' },
+    { re: /^(open\s+)?reminders$/i, target: 'more:reminders', label: 'Open Reminders' },
+    { re: /^(open\s+)?calendar\s+connections$/i, target: 'more:calendar_connections', label: 'Open Calendar Connections' },
     { re: /^(open\s+)?(ai\s+)?chat$/i, target: 'chat', label: 'Open AI Chat' },
     { re: /^(open\s+)?study(\s+manager|\s+dashboard)?$/i, target: 'study', label: 'Open Study Manager' },
     { re: /^(open\s+)?(syllabus|syllabus\s+center)$/i, target: 'study:syllabus', label: 'Open Syllabus Center' },

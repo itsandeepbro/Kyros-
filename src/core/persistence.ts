@@ -9,9 +9,11 @@ import type {
   TaskHistoryEntry,
   WorkspaceFile,
 } from '../types/kyros';
+import type { CreatorLifeState } from '../types/creatorLife';
+import { createInitialCreatorLifeState } from './dailyLifeAgents';
 import { addDaysIso, getTodayIso } from './studyLogic';
 
-export const KYROS_SCHEMA_VERSION = 1;
+export const KYROS_SCHEMA_VERSION = 2;
 const DB_NAME = 'kyros_command_center_db';
 const DB_STORE = 'state_snapshots';
 const LOCAL_STORAGE_KEY = 'kyros_state_v1';
@@ -25,6 +27,7 @@ export interface PersistedAppState {
   shortcuts: KyrosShortcut[];
   history: TaskHistoryEntry[];
   settings: AppSettings;
+  creatorLife: CreatorLifeState;
 }
 
 export function createInitialSeedState(now: Date = new Date()): PersistedAppState {
@@ -523,6 +526,7 @@ export function createInitialSeedState(now: Date = new Date()): PersistedAppStat
     shortcuts,
     history,
     settings,
+    creatorLife: createInitialCreatorLifeState(today),
   };
 }
 
@@ -598,6 +602,36 @@ export function migrateState(raw: unknown): PersistedAppState {
           voice: { ...seed.settings.voice, ...(obj.settings.voice || {}) },
         }
       : seed.settings,
+    creatorLife: obj.creatorLife
+      ? {
+          ...seed.creatorLife,
+          ...obj.creatorLife,
+          creatorProfile: {
+            ...seed.creatorLife.creatorProfile,
+            ...(obj.creatorLife.creatorProfile || {}),
+          },
+          briefingSettings: {
+            ...seed.creatorLife.briefingSettings,
+            ...(obj.creatorLife.briefingSettings || {}),
+          },
+          ideas: Array.isArray(obj.creatorLife.ideas) ? obj.creatorLife.ideas : [],
+          videoProjects: Array.isArray(obj.creatorLife.videoProjects) ? obj.creatorLife.videoProjects : [],
+          contentCalendar: Array.isArray(obj.creatorLife.contentCalendar) ? obj.creatorLife.contentCalendar : [],
+          creatorTasks: Array.isArray(obj.creatorLife.creatorTasks) ? obj.creatorLife.creatorTasks : [],
+          dailyTasks: Array.isArray(obj.creatorLife.dailyTasks) ? obj.creatorLife.dailyTasks : [],
+          calendarEvents: Array.isArray(obj.creatorLife.calendarEvents) ? obj.creatorLife.calendarEvents : [],
+          reminders: Array.isArray(obj.creatorLife.reminders) ? obj.creatorLife.reminders : [],
+          briefingHistory: Array.isArray(obj.creatorLife.briefingHistory) ? obj.creatorLife.briefingHistory : [],
+          connectedAccounts:
+            Array.isArray(obj.creatorLife.connectedAccounts) && obj.creatorLife.connectedAccounts.length > 0
+              ? obj.creatorLife.connectedAccounts
+              : seed.creatorLife.connectedAccounts,
+          missions: Array.isArray(obj.creatorLife.missions) ? obj.creatorLife.missions : [],
+          agentExecutions: Array.isArray(obj.creatorLife.agentExecutions)
+            ? obj.creatorLife.agentExecutions
+            : seed.creatorLife.agentExecutions,
+        }
+      : seed.creatorLife,
   };
 }
 
@@ -669,6 +703,7 @@ export function serializeBackup(state: PersistedAppState, apiKeys?: ApiKeyVault)
     shortcuts: state.shortcuts,
     history: state.history,
     settings: state.settings,
+    creatorLife: state.creatorLife,
     ...(apiKeys ? { apiKeys } : {}),
   };
   return JSON.stringify(payload, null, 2);

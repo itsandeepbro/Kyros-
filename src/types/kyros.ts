@@ -1,3 +1,5 @@
+import type { CreatorLifeState } from './creatorLife';
+
 export type PrimaryNavTab =
   | 'home'
   | 'chat'
@@ -8,6 +10,15 @@ export type PrimaryNavTab =
 
 export type MoreSubView =
   | 'hub'
+  | 'command_center'
+  | 'creator_studio'
+  | 'content_calendar'
+  | 'daily_tasks'
+  | 'daily_briefing'
+  | 'calendar'
+  | 'reminders'
+  | 'calendar_connections'
+  | 'creator_profile'
   | 'agents'
   | 'launcher'
   | 'skills'
@@ -412,4 +423,5 @@ export interface KyrosBackupPayload {
   history: TaskHistoryEntry[];
   settings: AppSettings;
   apiKeys?: ApiKeyVault;
+  creatorLife?: CreatorLifeState;
 }
