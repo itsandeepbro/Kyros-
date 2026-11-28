@@ -215,6 +215,7 @@ test('StreamingTTSEngine fires onSpeakingChange(false) on completion and recover
   try {
     const events: boolean[] = [];
     const tts = new StreamingTTSEngine({
+      provider: 'device',
       language: 'en-IN',
       rate: 1.05,
       startTimeoutMs: 40,
@@ -227,6 +228,7 @@ test('StreamingTTSEngine fires onSpeakingChange(false) on completion and recover
     assert.deepEqual(events, [true]);
     lastUtter!.onstart?.();
     lastUtter!.onend?.();
+    await new Promise((r) => setTimeout(r, 10));
     assert.equal(tts.isSpeaking(), false);
     assert.deepEqual(events, [true, false]);
 
@@ -282,9 +284,16 @@ test('commandRouter opens yt, Hinglish apps, arbitrary safe websites, and YouTub
   assert.ok(String(ytSearch.payload?.url).includes('youtube.com/results?search_query=quadratic'));
 });
 
-test('buildJarvisAppOpenReply crafts JARVIS-style YouTube reply referencing real study progress', () => {
+test('buildJarvisAppOpenReply crafts JARVIS-style YouTube reply referencing real study progress and varies openings', () => {
   const seed = createInitialSeedState(new Date('2026-11-25T12:00:00Z'));
-  const reply = buildJarvisAppOpenReply({
+  const reply1 = buildJarvisAppOpenReply({
+    appName: 'YouTube',
+    appId: 'youtube',
+    url: 'https://www.youtube.com',
+    openedNative: false,
+    study: seed.study,
+  });
+  const reply2 = buildJarvisAppOpenReply({
     appName: 'YouTube',
     appId: 'youtube',
     url: 'https://www.youtube.com',
@@ -292,11 +301,12 @@ test('buildJarvisAppOpenReply crafts JARVIS-style YouTube reply referencing real
     study: seed.study,
   });
 
-  assert.match(reply.spokenText, /Certainly, Sir/i);
-  assert.match(reply.spokenText, /opening YouTube/i);
-  assert.match(reply.spokenText, /Quadratic Equations/i);
-  assert.ok(reply.chatMarkdown.includes('https://www.youtube.com'));
-  assert.ok(reply.chatMarkdown.includes('youtube.com/results?search_query='));
+  assert.match(reply1.spokenText, /^(Certainly|Right away|On it|Understood|Very well), Sir\./i);
+  assert.match(reply1.spokenText, /opening YouTube/i);
+  assert.match(reply1.spokenText, /Quadratic Equations/i);
+  assert.notEqual(reply1.spokenText.split('.')[0], reply2.spokenText.split('.')[0]);
+  assert.ok(reply1.chatMarkdown.includes('https://www.youtube.com'));
+  assert.ok(reply1.chatMarkdown.includes('youtube.com/results?search_query='));
 });
 
 test('in-app Needle 3 offline router handles torch, battery, and searches with zero localhost calls', async () => {
@@ -389,7 +399,289 @@ test('persistence strips legacy localhost defaults and enables safe auto-run by 
   assert.equal(migrated.settings.artemis.baseUrl, '');
   assert.equal(migrated.settings.artemis.mode, 'in-app');
   assert.equal(migrated.settings.artemis.autoApproveSafeActions, true);
+  assert.equal(migrated.settings.voice.ttsProvider, 'elevenlabs');
 });
+
+test('contextManager resolves follow-ups, selects relevant memories, and compacts long conversations', async () => {
+  const {
+    createEmptyActiveContext,
+    resolveFollowUpInput,
+    selectRelevantMemories,
+    compactConversationMessages,
+  } = await import('./contextManager');
+
+  const ctx = createEmptyActiveContext();
+  ctx.lastOpenedApp = { id: 'youtube', name: 'YouTube', url: 'https://www.youtube.com' };
+  ctx.lastTopic = 'Quadratic Equations';
+
+  const reopen = resolveFollowUpInput('open that app again', ctx, []);
+  assert.equal(reopen.resolvedText, 'open youtube');
+  assert.ok(reopen.usedContextHint?.includes('YouTube'));
+
+  const cont = resolveFollowUpInput('continue', ctx, [
+    { id: 'm1', role: 'assistant', content: 'Previous explanation here', timestamp: 1000 },
+  ]);
+  assert.match(cont.resolvedText, /Quadratic Equations/);
+
+  const memories = Array.from({ length: 10 }, (_, idx) => ({
+    id: `mem-${idx}`,
+    category: idx === 7 ? ('Project context' as const) : ('Saved fact' as const),
+    title: idx === 7 ? 'YouTube editing workflow' : `Note ${idx}`,
+    content: idx === 7 ? 'Prefer concise 8-minute tutorials with crisp hooks' : `Unrelated entry ${idx}`,
+    createdAt: 1000 + idx,
+    updatedAt: 1000 + idx,
+  }));
+  const relevant = selectRelevantMemories('youtube editing hook', memories, 4);
+  assert.equal(relevant.length, 4);
+  assert.equal(relevant[0].id, 'mem-7');
+
+  const longThread = Array.from({ length: 18 }, (_, i) => ({
+    id: `msg-${i}`,
+    role: (i % 2 === 0 ? 'user' : 'assistant') as 'user' | 'assistant',
+    content: `Turn content number ${i}`,
+    timestamp: 1000 + i,
+  }));
+  const compacted = compactConversationMessages(longThread, 12);
+  assert.equal(compacted.recentMessages.length, 12);
+  assert.ok(compacted.olderSummary.includes('earlier messages summarized'));
+});
+
+test('StreamingTTSEngine plays consecutive cloud TTS turns sequentially, aborts cleanly, and surfaces errors', async () => {
+  const prevWindow = (globalThis as Record<string, unknown>).window;
+  const prevAudio = (globalThis as Record<string, unknown>).Audio;
+  const prevUrl = (globalThis as Record<string, unknown>).URL;
+  const createdUrls: string[] = [];
+  const revokedUrls: string[] = [];
+  let playCount = 0;
+
+  class MockAudio {
+    src = '';
+    onended: (() => void) | null = null;
+    onerror: (() => void) | null = null;
+    pause() {}
+    async play() {
+      playCount += 1;
+      setTimeout(() => {
+        this.onended?.();
+      }, 10);
+    }
+  }
+
+  (globalThis as Record<string, unknown>).window = {};
+  (globalThis as Record<string, unknown>).Audio = MockAudio;
+  (globalThis as Record<string, unknown>).URL = {
+    createObjectURL: () => {
+      const url = `blob:mock-${createdUrls.length + 1}`;
+      createdUrls.push(url);
+      return url;
+    },
+    revokeObjectURL: (u: string) => {
+      revokedUrls.push(u);
+    },
+  };
+
+  try {
+    const speakingStates: boolean[] = [];
+    const statuses: string[] = [];
+    let fetchCalls = 0;
+
+    const tts = new StreamingTTSEngine({
+      language: 'en-IN',
+      rate: 1.0,
+      provider: 'elevenlabs',
+      fallbackToDevice: false,
+      fetchImpl: (async () => {
+        fetchCalls += 1;
+        return new Response(new Blob(['fake-mp3'], { type: 'audio/mpeg' }), {
+          status: 200,
+          headers: { 'Content-Type': 'audio/mpeg', 'X-Kyros-TTS-Provider': 'elevenlabs' },
+        });
+      }) as typeof fetch,
+      onSpeakingChange: (s) => speakingStates.push(s),
+      onStatusChange: (st) => statuses.push(st.state),
+    });
+
+    tts.speakNow('First turn spoken aloud.');
+    await new Promise((r) => setTimeout(r, 45));
+    tts.speakNow('Second turn spoken aloud.');
+    await new Promise((r) => setTimeout(r, 45));
+
+    assert.equal(fetchCalls, 2);
+    assert.equal(playCount, 2);
+    assert.equal(tts.isSpeaking(), false);
+    assert.equal(revokedUrls.length, 2);
+    assert.ok(speakingStates.includes(true));
+    assert.equal(speakingStates[speakingStates.length - 1], false);
+
+    // HTTP 429 surfaces honest error status without throwing
+    const errorTts = new StreamingTTSEngine({
+      language: 'en-IN',
+      rate: 1.0,
+      provider: 'elevenlabs',
+      fallbackToDevice: false,
+      fetchImpl: (async () =>
+        new Response(JSON.stringify({ error: 'Quota exceeded' }), {
+          status: 429,
+          headers: { 'Content-Type': 'application/json' },
+        })) as typeof fetch,
+    });
+    errorTts.speakNow('Should fail cleanly');
+    await new Promise((r) => setTimeout(r, 35));
+    assert.equal(errorTts.isSpeaking(), false);
+    assert.equal(errorTts.getLastStatus()?.state, 'error');
+    assert.match(errorTts.getLastStatus()?.message || '', /Quota exceeded/i);
+  } finally {
+    if (prevWindow === undefined) {
+      delete (globalThis as Record<string, unknown>).window;
+    } else {
+      (globalThis as Record<string, unknown>).window = prevWindow;
+    }
+    if (prevAudio === undefined) {
+      delete (globalThis as Record<string, unknown>).Audio;
+    } else {
+      (globalThis as Record<string, unknown>).Audio = prevAudio;
+    }
+    if (prevUrl === undefined) {
+      delete (globalThis as Record<string, unknown>).URL;
+    } else {
+      (globalThis as Record<string, unknown>).URL = prevUrl;
+    }
+  }
+});
+
+test('Creator Intelligence generates deduped ideas, SEO package, weekly calendar, and 9-step MAYA mission with approval gate', async () => {
+  const {
+    createDefaultCreatorProfile,
+    generateVideoIdeas,
+    generateYouTubeSeoPackage,
+    generateWeeklyContentCalendar,
+    createCreatorProductionMission,
+    runCreatorMissionSteps,
+    pauseCreatorMission,
+    cancelCreatorMission,
+    approveCreatorMissionFinalGate,
+  } = await import('./creatorIntelligence');
+
+  const profile = createDefaultCreatorProfile();
+  const ideasRes = await generateVideoIdeas({ profile, recentIdeas: [], count: 4, format: 'mixed' });
+  assert.equal(ideasRes.ideas.length, 4);
+  const titleSet = new Set(ideasRes.ideas.map((i) => i.title.toLowerCase()));
+  assert.equal(titleSet.size, 4);
+
+  const seo = await generateYouTubeSeoPackage({
+    topic: 'Complete Capacitor APK Workflow',
+    format: 'long',
+    profile,
+  });
+  assert.ok(seo.recommendedTitle.length > 5);
+  assert.ok(seo.hashtags.length >= 2);
+  assert.ok(seo.outline.length >= 3);
+
+  const cal = generateWeeklyContentCalendar(profile, [], '2026-11-30');
+  assert.ok(cal.length >= 3);
+
+  const mission = createCreatorProductionMission({
+    goal: 'Build & publish Capacitor tutorial',
+    topic: 'Capacitor Android Build',
+    format: 'long',
+  });
+  assert.equal(mission.steps.length, 9);
+
+  // Running through step 9 pauses on waiting_approval for publish gate
+  const bundle = await runCreatorMissionSteps({
+    mission,
+    profile,
+  });
+  assert.equal(bundle.mission.status, 'waiting_approval');
+  assert.equal(bundle.mission.steps[8].status, 'waiting_approval');
+
+  const approved = approveCreatorMissionFinalGate(bundle.mission);
+  assert.equal(approved.status, 'completed');
+  assert.equal(approved.steps[8].status, 'completed');
+
+  const paused = pauseCreatorMission(mission);
+  assert.equal(paused.status, 'paused');
+  const cancelled = cancelCreatorMission(paused);
+  assert.equal(cancelled.status, 'cancelled');
+});
+
+test('Daily Life Agents parse Hinglish tasks, detect calendar conflicts, evaluate recurring reminders, and build honest briefings', async () => {
+  const {
+    parseNaturalDailyTask,
+    detectCalendarConflicts,
+    suggestAvailableSlots,
+    createReminderDeduplicated,
+    evaluateDueReminders,
+    buildDailyBriefing,
+    createInitialCreatorLifeState,
+  } = await import('./dailyLifeAgents');
+
+  const task = parseNaturalDailyTask('create a daily task to record intro video tomorrow at 5 PM', '2026-11-28');
+  assert.equal(task.title, 'Record intro video');
+  assert.equal(task.dueDate, '2026-11-29');
+  assert.equal(task.dueTime, '17:00');
+  assert.equal(task.category, 'YouTube / Creator');
+
+  const existing = [
+    {
+      id: 'ev-1',
+      title: 'Physics Revision',
+      date: '2026-11-28',
+      startTime: '17:00',
+      endTime: '18:00',
+      source: 'local' as const,
+      dedupeKey: 'local:physics revision::2026-11-28::17:00',
+      createdAt: 1,
+      updatedAt: 1,
+    },
+  ];
+  const conflicts = detectCalendarConflicts(existing, {
+    date: '2026-11-28',
+    startTime: '17:30',
+    endTime: '18:30',
+  });
+  assert.equal(conflicts.length, 1);
+
+  const freeSlots = suggestAvailableSlots(existing, '2026-11-28', 60);
+  assert.ok(freeSlots.length > 0);
+  assert.ok(!freeSlots.some((s) => s.startTime === '17:00'));
+
+  const remRes = createReminderDeduplicated([], {
+    title: 'Upload YouTube Short',
+    triggerDate: '2026-11-28',
+    triggerTime: '09:00',
+    kind: 'creator',
+    recurrence: 'daily',
+  });
+  assert.equal(remRes.created !== null, true);
+
+  const dueEval = evaluateDueReminders(remRes.reminders, new Date('2026-11-28T09:15:00'));
+  assert.equal(dueEval.due.length, 1);
+  assert.equal(dueEval.updated[0].triggerDate, '2026-11-29');
+
+  const seed = createInitialSeedState(new Date('2026-11-28T09:00:00Z'));
+  const life = createInitialCreatorLifeState('2026-11-28');
+  const briefing = buildDailyBriefing({
+    study: seed.study,
+    life,
+    todayIso: '2026-11-28',
+    weatherSummary: null,
+  });
+  assert.ok(briefing.sections.length >= 4);
+  assert.equal(
+    briefing.sections.some((s) => s.title.toLowerCase().includes('weather')),
+    false,
+  );
+
+  const cmdTask = routeCommand('create a daily task to record intro video tomorrow at 5 PM', false);
+  assert.equal(cmdTask.route, 'DIRECT');
+  assert.equal(cmdTask.intent, 'daily_task_add');
+
+  const cmdBrief = routeCommand("give me today's briefing", false);
+  assert.equal(cmdBrief.route, 'DIRECT');
+  assert.equal(cmdBrief.intent, 'morning_briefing');
+});
+
 
 
 

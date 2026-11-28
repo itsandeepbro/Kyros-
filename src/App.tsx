@@ -32,6 +32,16 @@ import {
   SystemMonitorView,
 } from './views/MoreHubViews';
 import { SettingsView } from './views/SettingsView';
+import { CommandCenterView } from './views/creator/CommandCenterView';
+import { CreatorStudioView } from './views/creator/CreatorStudioView';
+import { ContentCalendarView } from './views/creator/ContentCalendarView';
+import { DailyTasksView } from './views/creator/DailyTasksView';
+import {
+  CalendarConnectionsView,
+  CalendarIntelligenceView,
+  RemindersView,
+} from './views/creator/CalendarAndConnectionsView';
+import { DailyBriefingView } from './views/creator/DailyBriefingView';
 import type { FocusTimerState } from './views/study/StudyFocusAndCoach';
 import {
   ALLOWLISTED_WEB_APPS,
@@ -51,14 +61,59 @@ import {
   streamAIChat,
   type ProviderEnvStatus,
 } from './core/aiClient';
-import { StreamingTTSEngine } from './core/speechEngine';
+import { fetchTtsStatus, StreamingTTSEngine } from './core/speechEngine';
+import {
+  buildJarvisSystemPrompt,
+  compactConversationMessages,
+  createEmptyActiveContext,
+  resolveFollowUpInput,
+  type KyrosActiveContext,
+} from './core/contextManager';
 import {
   buildJarvisAppOpenReply,
   buildJarvisBatteryReply,
   buildJarvisMicroTaskReply,
   buildJarvisTimerReply,
   buildJarvisTorchReply,
+  buildNaturalAgentReply,
 } from './core/jarvisReplies';
+import {
+  approveCreatorMissionFinalGate,
+  buildVideoProjectFromSeo,
+  cancelCreatorMission,
+  createCreatorProductionMission,
+  generateVideoIdeas,
+  generateWeeklyContentCalendar,
+  generateYouTubeSeoPackage,
+  pauseCreatorMission,
+  runCreatorMissionSteps,
+} from './core/creatorIntelligence';
+import {
+  addCalendarEventDeduplicated,
+  addMinutesToTime,
+  buildDailyBriefing,
+  buildTaskDedupeKey,
+  computeDailyTaskStats,
+  createReminderDeduplicated,
+  dispatchBrowserNotification,
+  evaluateDueReminders,
+  fetchLiveWeatherSummary,
+  generateTaskBreakdownSteps,
+  parseNaturalDailyTask,
+  parseNaturalDateTime,
+  syncCreatorCalendarToLocalEvents,
+} from './core/dailyLifeAgents';
+import {
+  createGoogleCalendarEvent,
+  deleteGoogleCalendarEvent,
+  disconnectGoogleCalendar,
+  disconnectYouTubeSession,
+  fetchAuthorizedYouTubeChannel,
+  fetchGoogleCalendarEvents,
+  initGoogleWorkspaceAuth,
+  setYouTubeSessionToken,
+  signInGoogleCalendar,
+} from './core/googleWorkspaceAuth';
 import {
   buildGenericScreenPlaybook,
   buildInstagramFollowPlaybook,
@@ -101,7 +156,6 @@ import {
 } from './core/persistence';
 import {
   addDaysIso,
-  buildStudyCoachContext,
   calculateOverallSyllabusProgress,
   computeNextRevisionDate,
   getDueRevisions,
@@ -123,8 +177,11 @@ import type {
   StudySubTab,
   SystemMetricsSnapshot,
   TaskHistoryEntry,
+  TtsPlaybackStatus,
+  TtsStatusSnapshot,
   WorkspaceFile,
 } from './types/kyros';
+import type { CalendarEvent, CreatorFormat, CreatorMission, DailyTask } from './types/creatorLife';
 
 function uid(prefix: string): string {
   return `${prefix}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
@@ -205,6 +262,8 @@ export default function App() {
     linkLabel?: string;
   } | null>(null);
   const [lastJarvisReply, setLastJarvisReply] = useState<string>('');
+  const [ttsStatus, setTtsStatus] = useState<TtsStatusSnapshot | null>(null);
+  const [ttsPlaybackStatus, setTtsPlaybackStatus] = useState<TtsPlaybackStatus | null>(null);
   const [consoleOutputs, setConsoleOutputs] = useState<
     Array<{ id: string; command: string; output: string; route: string; timestamp: number }>
   >([]);
@@ -222,6 +281,7 @@ export default function App() {
   const isGeneratingRef = useRef(false);
   const ttsEngineRef = useRef<StreamingTTSEngine | null>(null);
   const runCommandTextRef = useRef<(text: string) => void>(() => {});
+  const activeContextRef = useRef<KyrosActiveContext>(createEmptyActiveContext());
 
   // --- Hydrate from local-first IndexedDB / localStorage + Capacitor Preferences API Key Vault ---
   useEffect(() => {
@@ -319,16 +379,36 @@ export default function App() {
       .catch(() => setAccessibilityEnabled(false));
   }, []);
 
-  // --- Sentence-by-Sentence Streaming TTS Engine ---
+  const refreshTtsStatus = useCallback(() => {
+    ttsEngineRef.current?.resetCloudAvailability();
+    fetchTtsStatus(apiKeys.gemini)
+      .then((status) => setTtsStatus(status))
+      .catch(() => null);
+  }, [apiKeys.gemini]);
+
+  useEffect(() => {
+    refreshTtsStatus();
+  }, [refreshTtsStatus]);
+
+  // --- Sentence-by-Sentence Multi-Provider TTS Engine (ElevenLabs -> Gemini -> Device) ---
   if (!ttsEngineRef.current) {
     ttsEngineRef.current = new StreamingTTSEngine({
       language: state.settings.voice.language,
       rate: state.settings.voice.speechRate,
+      provider: state.settings.voice.ttsProvider || 'elevenlabs',
+      elevenLabsVoiceId: state.settings.voice.elevenLabsVoiceId,
+      geminiTtsVoice: state.settings.voice.geminiTtsVoice,
+      geminiTtsModel: state.settings.voice.geminiTtsModel,
+      fallbackToDevice: state.settings.voice.ttsFallbackToDevice !== false,
+      geminiApiKey: apiKeys.gemini,
       onSpeakingChange: (speaking) => {
         setCoreState((prev) => {
           if (speaking) return 'speaking';
           return prev === 'speaking' ? 'idle' : prev;
         });
+      },
+      onStatusChange: (status) => {
+        setTtsPlaybackStatus(status);
       },
     });
   }
@@ -337,14 +417,39 @@ export default function App() {
     ttsEngineRef.current?.updateConfig({
       language: state.settings.voice.language,
       rate: state.settings.voice.speechRate,
+      provider: state.settings.voice.ttsProvider || 'elevenlabs',
+      elevenLabsVoiceId: state.settings.voice.elevenLabsVoiceId,
+      geminiTtsVoice: state.settings.voice.geminiTtsVoice,
+      geminiTtsModel: state.settings.voice.geminiTtsModel,
+      fallbackToDevice: state.settings.voice.ttsFallbackToDevice !== false,
+      geminiApiKey: apiKeys.gemini,
+      availableCloudProviders: ttsStatus
+        ? {
+            elevenlabs: ttsStatus.elevenlabs.configured,
+            gemini: ttsStatus.gemini.configured,
+          }
+        : undefined,
       onSpeakingChange: (speaking) => {
         setCoreState((prev) => {
           if (speaking) return 'speaking';
           return prev === 'speaking' ? 'idle' : prev;
         });
       },
+      onStatusChange: (status) => {
+        setTtsPlaybackStatus(status);
+      },
     });
-  }, [state.settings.voice.language, state.settings.voice.speechRate]);
+  }, [
+    state.settings.voice.language,
+    state.settings.voice.speechRate,
+    state.settings.voice.ttsProvider,
+    state.settings.voice.elevenLabsVoiceId,
+    state.settings.voice.geminiTtsVoice,
+    state.settings.voice.geminiTtsModel,
+    state.settings.voice.ttsFallbackToDevice,
+    apiKeys.gemini,
+    ttsStatus,
+  ]);
 
   useEffect(() => {
     return () => {
@@ -360,6 +465,78 @@ export default function App() {
   const stopSpeaking = useCallback(() => {
     ttsEngineRef.current?.stop();
   }, []);
+
+  // --- Google Workspace Auth Session Sync ---
+  useEffect(() => {
+    const unsubscribe = initGoogleWorkspaceAuth(
+      (user) => {
+        setState((prev) => ({
+          ...prev,
+          creatorLife: {
+            ...prev.creatorLife,
+            connectedAccounts: prev.creatorLife.connectedAccounts.map((acc) =>
+              acc.provider === 'google_calendar'
+                ? {
+                    ...acc,
+                    status: 'connected',
+                    accountEmail: user.email || undefined,
+                    displayName: user.displayName || undefined,
+                    grantedScopes: [...acc.requiredScopes],
+                    errorMessage: undefined,
+                  }
+                : acc,
+            ),
+          },
+        }));
+      },
+      () => {
+        setState((prev) => ({
+          ...prev,
+          creatorLife: {
+            ...prev.creatorLife,
+            connectedAccounts: prev.creatorLife.connectedAccounts.map((acc) =>
+              acc.provider === 'google_calendar' && acc.status === 'connected'
+                ? { ...acc, status: 'disconnected', grantedScopes: [] }
+                : acc,
+            ),
+          },
+        }));
+      },
+    );
+    return unsubscribe;
+  }, []);
+
+  // --- Due Reminder Polling Engine (30s interval) ---
+  useEffect(() => {
+    if (!hydrated) return;
+    const checkReminders = () => {
+      setState((prev) => {
+        const res = evaluateDueReminders(prev.creatorLife.reminders, new Date());
+        if (res.due.length === 0) return prev;
+        for (const rem of res.due) {
+          dispatchBrowserNotification('KYROS Reminder', rem.title);
+          setBannerNotice({
+            title: 'Reminder Due',
+            body: `${rem.title} (${rem.triggerTime})`,
+            tone: 'cyan',
+          });
+          if (prev.settings.voice.ttsEnabled) {
+            ttsEngineRef.current?.speakNow(`Reminder: ${rem.title}`);
+          }
+        }
+        return {
+          ...prev,
+          creatorLife: {
+            ...prev.creatorLife,
+            reminders: res.updated,
+          },
+        };
+      });
+    };
+    checkReminders();
+    const timer = setInterval(checkReminders, 30000);
+    return () => clearInterval(timer);
+  }, [hydrated]);
 
   // --- Focus Room Tick Loop ---
   useEffect(() => {
@@ -403,29 +580,30 @@ export default function App() {
     }
   }, []);
 
-  // --- Build System Instruction with Authentic JARVIS Persona + Real Study & Memory Context ---
-  const buildSystemInstruction = useCallback(() => {
-    const studentName = state.study.profile.studentName || 'Sir';
-    const parts: string[] = [
-      `You are KYROS, a refined, calm, ultra-fast personal AI assistant inspired by JARVIS, assisting ${studentName}.`,
-      'Speak with composed JARVIS wit and poise: acknowledge requests naturally (e.g., "Certainly, Sir.", "Right away, Sir."), answer clearly and concisely so your replies sound great when spoken aloud via TTS, and when appropriate end with one helpful, proactive follow-up (such as offering to continue a saved study chapter or summarize key points).',
-      'Match the user’s language seamlessly across English, Hindi, and Hinglish while keeping your calm JARVIS persona. Avoid excessive emojis or bloated walls of text.',
-      'NEVER claim an action succeeded unless verified. NEVER invent live system stats, test results, or syllabus completion.',
-    ];
-
-    if (state.settings.memoryEnabled && state.memories.length > 0) {
-      parts.push(
-        'USER MEMORY CONTEXT:\n' +
-          state.memories.slice(0, 10).map((m) => `- [${m.category}] ${m.title}: ${m.content}`).join('\n'),
-      );
-    }
-
-    if (includeStudyContext) {
-      parts.push(buildStudyCoachContext(state.study, getTodayIso()));
-    }
-
-    return parts.join('\n\n');
-  }, [state.settings.memoryEnabled, state.memories, includeStudyContext, state.study]);
+  // --- Build System Instruction with Authentic JARVIS Persona, Context Awareness & Memory Scoring ---
+  const buildSystemInstruction = useCallback(
+    (query = '', olderSummary = '') => {
+      return buildJarvisSystemPrompt({
+        query,
+        studentName: state.study.profile.studentName || 'Sir',
+        memories: state.memories,
+        memoryEnabled: state.settings.memoryEnabled,
+        includeStudyContext,
+        study: state.study,
+        creatorLife: state.creatorLife,
+        activeContext: activeContextRef.current,
+        olderSummary,
+        todayIso: getTodayIso(),
+      });
+    },
+    [
+      state.study,
+      state.memories,
+      state.settings.memoryEnabled,
+      includeStudyContext,
+      state.creatorLife,
+    ],
+  );
 
   // --- Append a direct command + JARVIS reply to active Chat thread ---
   const appendChatExchange = useCallback(
@@ -550,19 +728,30 @@ export default function App() {
         return;
       }
 
+      const targetConvId = forceConversationId || activeConversationId || state.conversations[0]?.id;
+      const existingConv = state.conversations.find((c) => c.id === targetConvId);
+      const followUp = resolveFollowUpInput(
+        cleanInput,
+        activeContextRef.current,
+        existingConv?.messages || [],
+      );
+      if (followUp.resolvedText !== cleanInput && followUp.usedContextHint?.startsWith('Re-using last opened app')) {
+        runCommandTextRef.current(followUp.resolvedText);
+        return;
+      }
+      const effectivePrompt = followUp.resolvedText;
+
       isGeneratingRef.current = true;
       const startedAt = Date.now();
-      const targetConvId = forceConversationId || activeConversationId || state.conversations[0]?.id;
       const userMsgId = uid('msg-u');
       const assistantMsgId = uid('msg-a');
       const provider = state.settings.providers.activeProvider;
       const opId = uid('op-chat');
 
-      const existingConv = state.conversations.find((c) => c.id === targetConvId);
-      const priorMessages = (existingConv?.messages || [])
-        .filter((m) => (m.role === 'user' || m.role === 'assistant') && !m.error && m.content.trim())
-        .slice(-12)
-        .map((m) => ({ role: m.role as 'user' | 'assistant', content: m.content }));
+      const { recentMessages: priorMessages, olderSummary } = compactConversationMessages(
+        existingConv?.messages || [],
+        12,
+      );
 
       setState((prev) => ({
         ...prev,
@@ -606,12 +795,17 @@ export default function App() {
 
       let finalFailed = false;
       try {
+        activeContextRef.current = {
+          ...activeContextRef.current,
+          lastTopic: cleanInput.slice(0, 80),
+          updatedAt: Date.now(),
+        };
         const result = await streamAIChat({
           provider,
           settings: state.settings.providers,
           apiKeys,
-          systemInstruction: buildSystemInstruction(),
-          messages: [...priorMessages, { role: 'user', content: cleanInput }],
+          systemInstruction: buildSystemInstruction(effectivePrompt, olderSummary),
+          messages: [...priorMessages, { role: 'user', content: effectivePrompt }],
           signal: controller.signal,
           onDelta: (chunk) => {
             if (shouldStreamTts) {
@@ -974,6 +1168,81 @@ export default function App() {
             setCoreState('idle');
           }
         }
+      } else if (target.action === 'Create Google Calendar Event' && target.payload?.eventDraft) {
+        const draft = target.payload.eventDraft as {
+          title: string;
+          date: string;
+          startTime: string;
+          endTime: string;
+          description?: string;
+        };
+        try {
+          const created = await createGoogleCalendarEvent(draft);
+          setState((prev) => ({
+            ...prev,
+            creatorLife: {
+              ...prev.creatorLife,
+              calendarEvents: addCalendarEventDeduplicated(prev.creatorLife.calendarEvents, {
+                ...draft,
+                source: 'google',
+                googleEventId: created.id,
+              }).events,
+            },
+          }));
+          setBannerNotice({
+            title: 'Google Calendar Updated',
+            body: `Created "${draft.title}" on ${draft.date} (${draft.startTime}–${draft.endTime}).`,
+            tone: 'cyan',
+          });
+        } catch (err) {
+          setBannerNotice({
+            title: 'Google Calendar Error',
+            body: err instanceof Error ? err.message : 'Unable to create Google Calendar event.',
+            tone: 'rose',
+          });
+        }
+      } else if (target.action === 'Delete Google Calendar Event' && typeof target.payload?.googleEventId === 'string') {
+        const googleEventId = target.payload.googleEventId;
+        const localId = String(target.payload.localId || '');
+        try {
+          await deleteGoogleCalendarEvent(googleEventId);
+          setState((prev) => ({
+            ...prev,
+            creatorLife: {
+              ...prev.creatorLife,
+              calendarEvents: prev.creatorLife.calendarEvents.filter(
+                (e) => e.id !== localId && e.googleEventId !== googleEventId,
+              ),
+            },
+          }));
+          setBannerNotice({
+            title: 'Google Calendar Event Deleted',
+            body: `Removed "${target.target}" from Google Calendar.`,
+            tone: 'cyan',
+          });
+        } catch (err) {
+          setBannerNotice({
+            title: 'Google Calendar Delete Failed',
+            body: err instanceof Error ? err.message : 'Unable to delete Google Calendar event.',
+            tone: 'rose',
+          });
+        }
+      } else if (target.action === 'Confirm YouTube Upload Readiness (Step 9)' && typeof target.payload?.missionId === 'string') {
+        const missionId = target.payload.missionId;
+        setState((prev) => ({
+          ...prev,
+          creatorLife: {
+            ...prev.creatorLife,
+            missions: prev.creatorLife.missions.map((m) =>
+              m.id === missionId ? approveCreatorMissionFinalGate(m) : m,
+            ),
+          },
+        }));
+        setBannerNotice({
+          title: 'Creator Mission Approved',
+          body: 'Step 9 confirmed. Production package and upload checklist are marked ready for YouTube Studio.',
+          tone: 'cyan',
+        });
       }
     },
     [
@@ -1054,6 +1323,22 @@ export default function App() {
         ]);
       };
 
+      const respondEverywhere = (
+        chatMarkdown: string,
+        spokenText = chatMarkdown,
+        bannerTitle = parsed.label,
+        tone: 'cyan' | 'amber' | 'rose' = 'cyan',
+        linkUrl?: string,
+        linkLabel?: string,
+      ) => {
+        appendConsole(spokenText);
+        appendChatExchange(parsed.raw, chatMarkdown, spokenText);
+        setBannerNotice({ title: bannerTitle, body: spokenText.slice(0, 220), tone, linkUrl, linkLabel });
+        if (state.settings.voice.ttsEnabled) {
+          speakText(spokenText);
+        }
+      };
+
       // Instant /model switcher
       if (parsed.route === 'MODEL_SWITCH') {
         const opt =
@@ -1061,14 +1346,12 @@ export default function App() {
           resolveModelOption(parsed.target || '');
         if (opt) {
           handleSwitchModel(opt);
-          appendConsole(`Switched active model to ${opt.label} (${opt.model}).`);
+          const msg = `Switched active model to ${opt.label} (${opt.model}).`;
+          appendConsole(msg);
+          appendChatExchange(parsed.raw, msg, msg);
         } else {
-          appendConsole('Available models: /model gemini-3.5-flash-lite | gemini-3.8-flash | hydrogen | needle3 | ollama');
-          setBannerNotice({
-            title: 'Model Switcher',
-            body: 'Try /model gemini-3.5-flash-lite, /model gemini-3.8-flash, /model hydrogen, /model needle3, or /model ollama.',
-            tone: 'cyan',
-          });
+          const msg = 'Available models: `/model gemini-3.5-flash-lite` | `gemini-3.8-flash` | `hydrogen` | `needle3` | `ollama`.';
+          respondEverywhere(msg, 'Select a model such as gemini-3.5-flash-lite, gemini-3.8-flash, or hydrogen.', 'Model Switcher', 'cyan');
         }
         return;
       }
@@ -1077,7 +1360,7 @@ export default function App() {
       if (parsed.route === 'APPROVAL_REQUIRED') {
         if (parsed.riskLevel === 'T3') {
           const msg = 'Access denied. Privileged shell or unrestricted device commands are blocked by KYROS safety policy (T3).';
-          appendConsole(msg);
+          respondEverywhere(msg, msg, 'Blocked (T3 Policy)', 'rose');
           enqueueApproval({
             title: parsed.label,
             action: 'Blocked Privileged Operation',
@@ -1095,7 +1378,7 @@ export default function App() {
             expectedEffect: parsed.expectedEffect || 'Permanently clears recorded history items.',
             riskLevel: 'T2',
           });
-          appendConsole('Queued for explicit T2 approval.');
+          respondEverywhere('Queued Task History clear for your explicit T2 confirmation.', undefined, 'Approval Required');
           return;
         }
       }
@@ -1133,18 +1416,17 @@ export default function App() {
                 artemisToken: state.settings.artemis?.token,
               });
               const chatMsg = [
-                `Certainly, Sir. ${result.message}`,
+                result.message,
                 ...(result.fallbackUrl ? ['', `[${result.fallbackLabel || 'Open link'}](${result.fallbackUrl})`] : []),
               ].join('\n');
-              appendConsole(result.message);
-              appendChatExchange(parsed.raw, chatMsg, `Certainly, Sir. ${playbook.title}.`);
-              setBannerNotice({
-                title: 'In-App Artemis Executed',
-                body: result.message,
-                tone: result.ok ? 'cyan' : 'amber',
-                linkUrl: result.fallbackUrl,
-                linkLabel: result.fallbackLabel,
-              });
+              respondEverywhere(
+                chatMsg,
+                result.ok ? `Done. ${playbook.title}.` : result.message,
+                'In-App Artemis Executed',
+                result.ok ? 'cyan' : 'amber',
+                result.fallbackUrl,
+                result.fallbackLabel,
+              );
               logHistory({
                 category: 'artemis',
                 title: playbook.title,
@@ -1153,9 +1435,6 @@ export default function App() {
                 status: result.ok ? 'success' : 'error',
                 durationMs: Date.now() - startedAt,
               });
-              if (state.settings.voice.ttsEnabled) {
-                speakText(`Certainly, Sir. ${playbook.title}.`);
-              }
             } finally {
               setActiveOps((prev) => prev.filter((o) => o.id !== opId));
               if (!ttsEngineRef.current?.isSpeaking()) {
@@ -1173,7 +1452,7 @@ export default function App() {
             riskLevel: 'T2',
             payload: { playbook },
           });
-          appendConsole(`Queued in-app automation "${playbook.title}" for explicit T2 approval.`);
+          respondEverywhere(`Queued in-app automation "${playbook.title}" for explicit T2 approval.`, undefined, 'Approval Required');
           return;
         }
 
@@ -1195,7 +1474,7 @@ export default function App() {
             riskLevel: 'T2',
             payload: { prompt: parsed.target || parsed.raw },
           });
-          appendConsole('Queued Artemis workflow for explicit T2 approval.');
+          respondEverywhere('Queued Artemis workflow for explicit T2 approval.', undefined, 'Approval Required');
           return;
         }
       }
@@ -1203,9 +1482,8 @@ export default function App() {
       // HERMES Delegation
       if (parsed.route === 'HERMES') {
         if (!state.settings.hermes.baseUrl) {
-          const msg = 'Hermes bridge is not configured. Configure a bridge URL in Settings > Hermes Integration.';
-          appendConsole(msg);
-          setBannerNotice({ title: 'Hermes Offline', body: msg, tone: 'amber' });
+          const msg = 'Hermes bridge is currently offline or unconfigured. You can add a bridge URL in Settings > Advanced / Optional Termux Bridge.';
+          respondEverywhere(msg, msg, 'Hermes Offline', 'amber');
           logHistory({
             category: 'hermes',
             title: 'Hermes delegation unavailable',
@@ -1230,8 +1508,7 @@ export default function App() {
             state.settings.hermes.timeoutSeconds,
           );
           const reply = resp.reply || 'Hermes completed the request.';
-          appendConsole(reply);
-          setBannerNotice({ title: 'Hermes Response', body: reply.slice(0, 180), tone: 'cyan' });
+          respondEverywhere(reply, reply, 'Hermes Response', 'cyan');
           logHistory({
             category: 'hermes',
             title: 'Hermes delegation succeeded',
@@ -1242,8 +1519,7 @@ export default function App() {
           });
         } catch (err) {
           const msg = err instanceof Error ? err.message : 'Hermes delegation failed.';
-          appendConsole(msg);
-          setBannerNotice({ title: 'Hermes Error', body: msg, tone: 'rose' });
+          respondEverywhere(msg, msg, 'Hermes Error', 'rose');
           logHistory({
             category: 'hermes',
             title: 'Hermes delegation failed',
@@ -1254,7 +1530,9 @@ export default function App() {
           });
         } finally {
           setActiveOps((prev) => prev.filter((o) => o.id !== opId));
-          setCoreState('idle');
+          if (!ttsEngineRef.current?.isSpeaking()) {
+            setCoreState('idle');
+          }
         }
         return;
       }
@@ -1525,21 +1803,19 @@ export default function App() {
             ? 'Screenshot captured via Android Accessibility Service.'
             : buildScreenshotPlaybook().expectedEffect +
               ' (Native Android APK required for system screenshots.)';
-          appendConsole(msg);
-          setBannerNotice({
-            title: shotOk ? 'Screenshot Captured' : 'Screenshot (APK Required)',
-            body: msg,
-            tone: shotOk ? 'cyan' : 'amber',
-          });
-          if (state.settings.voice.ttsEnabled) speakText(shotOk ? 'Screenshot captured.' : 'System screenshot requires the Android APK.');
+          respondEverywhere(
+            msg,
+            shotOk ? 'Screenshot captured.' : 'System screenshot requires the Android APK.',
+            shotOk ? 'Screenshot Captured' : 'Screenshot (APK Required)',
+            shotOk ? 'cyan' : 'amber',
+          );
           break;
         }
         case 'show_tasks': {
           const summary = getTodayStudySummary(state.study, todayIso);
           navigateTo('study', 'planner');
-          const msg = `Opened Study Planner. ${summary.pendingCount} pending and ${summary.completedCount} completed tasks for today.`;
-          appendConsole(msg);
-          setBannerNotice({ title: 'Today’s Tasks', body: msg, tone: 'cyan' });
+          const msg = `Opened Study Planner. ${summary.pendingCount} pending and ${summary.completedCount} completed study tasks for today.`;
+          respondEverywhere(msg, msg, 'Today’s Tasks');
           break;
         }
         case 'start_study': {
@@ -1559,8 +1835,7 @@ export default function App() {
           const msg = matchedTask
             ? `Focus session started for "${matchedTask.title}".`
             : 'Focus Room launched. Study timer is now active.';
-          appendConsole(msg);
-          setBannerNotice({ title: 'Study Session Active', body: msg, tone: 'cyan' });
+          respondEverywhere(msg, msg, 'Study Session Active');
           break;
         }
         case 'next_study': {
@@ -1571,12 +1846,34 @@ export default function App() {
             : dueRevs[0]
               ? `All tasks done. Next revision due: "${dueRevs[0].title}" (Confidence ${dueRevs[0].confidence}/5).`
               : 'All scheduled tasks and revisions are complete for today.';
-          appendConsole(msg);
-          setBannerNotice({ title: 'Next Study Recommendation', body: msg, tone: 'cyan' });
-          if (state.settings.voice.ttsEnabled) speakText(msg);
+          respondEverywhere(msg, msg, 'Next Study Recommendation');
           break;
         }
-        case 'morning_briefing':
+        case 'morning_briefing': {
+          let weatherSummary: string | null = null;
+          if (state.creatorLife.briefingSettings.includeWeather && state.creatorLife.briefingSettings.weatherCity.trim()) {
+            weatherSummary = await fetchLiveWeatherSummary(state.creatorLife.briefingSettings.weatherCity);
+          }
+          const briefing = buildDailyBriefing({
+            life: state.creatorLife,
+            study: state.study,
+            todayIso,
+            weatherSummary,
+          });
+          setState((prev) => ({
+            ...prev,
+            creatorLife: {
+              ...prev.creatorLife,
+              briefingHistory: [briefing, ...prev.creatorLife.briefingHistory].slice(0, 30),
+            },
+          }));
+          respondEverywhere(
+            [briefing.spokenScript, '', ...briefing.sections.map((s) => `**${s.title}**: ${s.items.join(' ')}`)].join('\n'),
+            briefing.spokenScript,
+            'KYROS Daily Briefing',
+          );
+          break;
+        }
         case 'daily_study_summary': {
           const todaySum = getTodayStudySummary(state.study, todayIso);
           const syllabus = calculateOverallSyllabusProgress(state.study.chapters);
@@ -1588,9 +1885,7 @@ export default function App() {
             `Revisions due: ${dueRevs.length}.`,
             nextExam ? `Next exam: ${nextExam.name} in ${nextExam.daysRemaining} days.` : 'No upcoming exams scheduled.',
           ].join(' ');
-          appendConsole(msg);
-          setBannerNotice({ title: 'KYROS Live Briefing', body: msg, tone: 'cyan' });
-          if (state.settings.voice.ttsEnabled) speakText(msg);
+          respondEverywhere(msg, msg, 'Daily Study Summary');
           break;
         }
         case 'check_storage': {
@@ -1606,24 +1901,24 @@ export default function App() {
                   fileBytes,
                 )}).`
               : `Workspace holds ${activeFiles.length} local files (${formatBytes(fileBytes)}).`;
-          appendConsole(msg);
-          setBannerNotice({ title: 'Storage Report', body: msg, tone: 'cyan' });
+          respondEverywhere(msg, msg, 'Storage Report');
           break;
         }
         case 'connect_hermes': {
           const res = await handleDiscoverHermes();
-          appendConsole(res.message);
-          setBannerNotice({
-            title: res.connected ? 'Hermes Connected' : 'Hermes Unreachable',
-            body: res.message,
-            tone: res.connected ? 'cyan' : 'amber',
-          });
+          respondEverywhere(
+            res.message,
+            res.message,
+            res.connected ? 'Hermes Connected' : 'Hermes Unreachable',
+            res.connected ? 'cyan' : 'amber',
+          );
           break;
         }
         case 'system_status': {
           await sampleTelemetry();
           navigateTo('more', 'monitor');
-          appendConsole('Opened live System Monitor with real host OS telemetry.');
+          const msg = 'Opened live System Monitor with real host OS telemetry.';
+          respondEverywhere(msg, msg, 'System Monitor');
           break;
         }
         case 'open_app': {
@@ -1654,6 +1949,13 @@ export default function App() {
                 launchExternalUrl(targetUrl);
               }
             }
+
+            activeContextRef.current = {
+              ...activeContextRef.current,
+              lastOpenedApp: { id: appId, name: appName, url: targetUrl },
+              lastAction: `Opened ${appName}`,
+              updatedAt: Date.now(),
+            };
 
             const jarvis = buildJarvisAppOpenReply({
               appName,
@@ -1687,7 +1989,353 @@ export default function App() {
           } else {
             navigateTo(tgt as PrimaryNavTab);
           }
-          appendConsole(`Navigated to ${parsed.label}.`);
+          const reply = buildNaturalAgentReply({ summary: `Opened ${parsed.label}.` });
+          respondEverywhere(reply.chatMarkdown, reply.spokenText, parsed.label);
+          break;
+        }
+
+        // --- Creator Intelligence & Daily Life Commands ---
+        case 'creator_ideas': {
+          const format = (parsed.payload?.format as CreatorFormat | 'mixed') || 'mixed';
+          const topicHint = typeof parsed.payload?.topicHint === 'string' ? parsed.payload.topicHint : undefined;
+          const res = await generateVideoIdeas({
+            profile: state.creatorLife.creatorProfile,
+            recentIdeas: state.creatorLife.ideas,
+            count: 4,
+            format,
+            topicHint,
+            aiContext: {
+              provider: state.settings.providers.activeProvider,
+              settings: state.settings.providers,
+              apiKeys,
+            },
+          });
+          setState((prev) => ({
+            ...prev,
+            creatorLife: {
+              ...prev.creatorLife,
+              ideas: [...res.ideas, ...prev.creatorLife.ideas],
+            },
+          }));
+          const reply = buildNaturalAgentReply({
+            summary: `Generated ${res.ideas.length} fresh YouTube video ideas in Creator Studio.`,
+            details: res.ideas.map((i) => `[${i.format.toUpperCase()}] ${i.title} — Hook: ${i.hook}`),
+          });
+          respondEverywhere(reply.chatMarkdown, reply.spokenText, 'Creator Video Ideas');
+          break;
+        }
+        case 'creator_seo': {
+          const topic = String(parsed.payload?.topic || parsed.target || state.creatorLife.creatorProfile.niche).trim();
+          const format = (parsed.payload?.format as CreatorFormat) || 'long';
+          const seo = await generateYouTubeSeoPackage({
+            topic,
+            format,
+            profile: state.creatorLife.creatorProfile,
+            aiContext: {
+              provider: state.settings.providers.activeProvider,
+              settings: state.settings.providers,
+              apiKeys,
+            },
+          });
+          const bundle = buildVideoProjectFromSeo({ topic, format, seo });
+          setState((prev) => ({
+            ...prev,
+            creatorLife: {
+              ...prev.creatorLife,
+              videoProjects: [bundle.project, ...prev.creatorLife.videoProjects],
+              contentCalendar: [...bundle.calendarMilestones, ...prev.creatorLife.contentCalendar],
+              dailyTasks: [...bundle.suggestedTasks, ...prev.creatorLife.dailyTasks],
+            },
+          }));
+          const reply = buildNaturalAgentReply({
+            summary: `Prepared titles, SEO description, tags, and thumbnail ideas for "${topic}".`,
+            details: [
+              `Recommended Title: ${seo.recommendedTitle}`,
+              `Thumbnail Text Ideas: ${seo.thumbnailTexts.join(', ')}`,
+              `Hashtags: ${seo.hashtags.join(' ')}`,
+            ],
+          });
+          respondEverywhere(reply.chatMarkdown, reply.spokenText, 'YouTube SEO Ready');
+          break;
+        }
+        case 'creator_calendar_plan': {
+          const created = generateWeeklyContentCalendar(
+            state.creatorLife.creatorProfile,
+            state.creatorLife.contentCalendar,
+            todayIso,
+          );
+          if (created.length > 0) {
+            setState((prev) => ({
+              ...prev,
+              creatorLife: {
+                ...prev.creatorLife,
+                contentCalendar: [...prev.creatorLife.contentCalendar, ...created],
+              },
+            }));
+          }
+          navigateTo('more', 'content_calendar');
+          const msg =
+            created.length > 0
+              ? `Planned ${created.length} content milestones for next week across recording, editing, thumbnail, and upload.`
+              : 'Next week’s content milestones are already on your Content Calendar.';
+          respondEverywhere(msg, msg, 'Content Calendar');
+          break;
+        }
+        case 'creator_mission_prepare': {
+          const topic = String(parsed.payload?.topic || '').trim();
+          const format = (parsed.payload?.format as CreatorFormat) || 'long';
+          const mission = createCreatorProductionMission({
+            goal: topic ? `Prepare YouTube video: ${topic}` : 'Prepare YouTube video',
+            topic,
+            format,
+          });
+          if (!topic) {
+            setState((prev) => ({
+              ...prev,
+              creatorLife: {
+                ...prev.creatorLife,
+                missions: [mission, ...prev.creatorLife.missions],
+              },
+            }));
+            navigateTo('more', 'creator_studio');
+            const msg = 'MAYA Creator Mission created and paused at Step 1 because no video topic was specified. Tell me the topic or enter it in Creator Studio to continue.';
+            respondEverywhere(msg, msg, 'Topic Required', 'amber');
+            break;
+          }
+          const runRes = await runCreatorMissionSteps({
+            mission,
+            profile: state.creatorLife.creatorProfile,
+            aiContext: {
+              provider: state.settings.providers.activeProvider,
+              settings: state.settings.providers,
+              apiKeys,
+            },
+          });
+          setState((prev) => ({
+            ...prev,
+            creatorLife: {
+              ...prev.creatorLife,
+              missions: [runRes.mission, ...prev.creatorLife.missions],
+              videoProjects: runRes.createdProject
+                ? [runRes.createdProject, ...prev.creatorLife.videoProjects]
+                : prev.creatorLife.videoProjects,
+              contentCalendar: runRes.createdCalendarMilestones
+                ? [...runRes.createdCalendarMilestones, ...prev.creatorLife.contentCalendar]
+                : prev.creatorLife.contentCalendar,
+              dailyTasks: runRes.createdTasks
+                ? [...runRes.createdTasks, ...prev.creatorLife.dailyTasks]
+                : prev.creatorLife.dailyTasks,
+            },
+          }));
+          const msg = `Completed Steps 1–8 for "${topic}" and paused at Step 9 awaiting your explicit approval before any external upload.`;
+          respondEverywhere(msg, msg, 'MAYA Creator Mission');
+          break;
+        }
+        case 'creator_channel_analyze': {
+          const snap = state.creatorLife.youtubeSnapshot;
+          const msg = snap
+            ? `Channel "${snap.title}" has ${snap.subscriberCount ?? 'hidden'} subscribers, ${snap.viewCount ?? 0} total views, and ${snap.recentVideos.length} recent videos loaded.`
+            : 'YouTube Data API is not connected yet. Connect a read-only OAuth token in Creator Studio to analyze real channel metrics.';
+          navigateTo('more', 'creator_studio');
+          respondEverywhere(msg, msg, 'YouTube Channel Status', snap ? 'cyan' : 'amber');
+          break;
+        }
+        case 'creator_pending_tasks': {
+          const pending = state.creatorLife.creatorTasks.filter((t) => t.status === 'pending');
+          const details = pending.slice(0, 6).map((t) => `${t.title} (${t.stage}, due ${t.dueDate})`);
+          const msg =
+            pending.length > 0
+              ? `You have ${pending.length} pending creator tasks.`
+              : 'No pending creator tasks right now.';
+          const reply = buildNaturalAgentReply({ summary: msg, details });
+          respondEverywhere(reply.chatMarkdown, reply.spokenText, 'Creator Tasks');
+          break;
+        }
+        case 'creator_next_upload': {
+          const next = state.creatorLife.contentCalendar
+            .filter((c) => c.status === 'pending' && c.stage === 'upload' && c.date >= todayIso)
+            .sort((a, b) => a.date.localeCompare(b.date))[0];
+          const msg = next
+            ? `Your next planned upload is "${next.title}" on ${next.date}${next.time ? ` at ${next.time}` : ''}.`
+            : 'No upcoming upload is scheduled in your Content Calendar yet.';
+          respondEverywhere(msg, msg, 'Next Upload');
+          break;
+        }
+        case 'daily_task_add': {
+          const draft = parseNaturalDailyTask(String(parsed.payload?.raw || parsed.raw), todayIso);
+          const dup = state.creatorLife.dailyTasks.some((t) => t.dedupeKey === draft.dedupeKey);
+          if (dup) {
+            const msg = `"${draft.title}" is already on your task list for ${draft.dueDate}.`;
+            respondEverywhere(msg, msg, 'Duplicate Task Skipped', 'amber');
+            break;
+          }
+          const newTask: DailyTask = {
+            ...draft,
+            id: uid('dtask'),
+            createdAt: Date.now(),
+            updatedAt: Date.now(),
+          };
+          setState((prev) => ({
+            ...prev,
+            creatorLife: {
+              ...prev.creatorLife,
+              dailyTasks: [newTask, ...prev.creatorLife.dailyTasks],
+            },
+          }));
+          const reply = buildNaturalAgentReply({
+            summary: `Added daily task "${newTask.title}" for ${newTask.dueDate}${newTask.dueTime ? ` at ${newTask.dueTime}` : ''} (${newTask.category}).`,
+          });
+          respondEverywhere(reply.chatMarkdown, reply.spokenText, 'Daily Task Added');
+          break;
+        }
+        case 'daily_task_list': {
+          const stats = computeDailyTaskStats(state.creatorLife.dailyTasks, todayIso);
+          navigateTo('more', 'daily_tasks');
+          const msg = `You have ${stats.pendingToday.length} pending and ${stats.completedToday.length} completed daily tasks today (${stats.overdue.length} overdue).`;
+          const reply = buildNaturalAgentReply({
+            summary: msg,
+            details: stats.pendingToday.slice(0, 5).map((t) => `${t.title}${t.dueTime ? ` (${t.dueTime})` : ''}`),
+          });
+          respondEverywhere(reply.chatMarkdown, reply.spokenText, 'Daily Tasks');
+          break;
+        }
+        case 'daily_task_complete': {
+          const hint = String(parsed.payload?.hint || '').toLowerCase();
+          const match = state.creatorLife.dailyTasks.find(
+            (t) => t.status !== 'completed' && (!hint || t.title.toLowerCase().includes(hint)),
+          );
+          if (!match) {
+            const msg = 'No matching pending daily task was found to mark complete.';
+            respondEverywhere(msg, msg, 'Task Not Found', 'amber');
+            break;
+          }
+          setState((prev) => ({
+            ...prev,
+            creatorLife: {
+              ...prev.creatorLife,
+              dailyTasks: prev.creatorLife.dailyTasks.map((t) =>
+                t.id === match.id ? { ...t, status: 'completed', completedAt: Date.now(), updatedAt: Date.now() } : t,
+              ),
+            },
+          }));
+          const msg = `Marked "${match.title}" as completed.`;
+          respondEverywhere(msg, msg, 'Task Completed');
+          break;
+        }
+        case 'daily_task_reschedule': {
+          const { date, time } = parseNaturalDateTime(parsed.raw, todayIso);
+          const pending = state.creatorLife.dailyTasks.find((t) => t.status !== 'completed');
+          if (!pending) {
+            const msg = 'No pending daily task found to reschedule.';
+            respondEverywhere(msg, msg, 'Reschedule Task', 'amber');
+            break;
+          }
+          setState((prev) => ({
+            ...prev,
+            creatorLife: {
+              ...prev.creatorLife,
+              dailyTasks: prev.creatorLife.dailyTasks.map((t) =>
+                t.id === pending.id
+                  ? { ...t, dueDate: date, dueTime: time || t.dueTime, dedupeKey: buildTaskDedupeKey(t.title, date), updatedAt: Date.now() }
+                  : t,
+              ),
+            },
+          }));
+          const msg = `Rescheduled "${pending.title}" to ${date}${time ? ` at ${time}` : ''}.`;
+          respondEverywhere(msg, msg, 'Task Rescheduled');
+          break;
+        }
+        case 'calendar_schedule': {
+          const { date, time } = parseNaturalDateTime(parsed.raw, todayIso);
+          const startTime = time || '16:00';
+          const endTime = addMinutesToTime(startTime, 60);
+          const titleClean = parsed.raw
+            .replace(/^(?:schedule|book|add)\s+(?:a\s+)?(?:calendar\s+)?(?:event\s+)?/i, '')
+            .replace(/\b(?:at|by)\s+\d{1,2}(?::\d{2})?\s*(?:am|pm)\b/gi, '')
+            .replace(/\b(?:today|tomorrow|kal|aaj)\b/gi, '')
+            .trim() || 'Scheduled Focus Block';
+          const res = addCalendarEventDeduplicated(state.creatorLife.calendarEvents, {
+            title: titleClean,
+            date,
+            startTime,
+            endTime,
+            source: 'local',
+          });
+          setState((prev) => ({
+            ...prev,
+            creatorLife: { ...prev.creatorLife, calendarEvents: res.events },
+          }));
+          const conflictNote =
+            res.conflicts.length > 0
+              ? ` Note: overlaps with ${res.conflicts[0].title} (${res.conflicts[0].startTime}–${res.conflicts[0].endTime}).`
+              : '';
+          const msg = res.duplicate
+            ? `"${titleClean}" is already scheduled on ${date} at ${startTime}.`
+            : `Scheduled "${titleClean}" on ${date} (${startTime}–${endTime}).${conflictNote}`;
+          respondEverywhere(msg, msg, 'Calendar Updated', res.conflicts.length > 0 ? 'amber' : 'cyan');
+          break;
+        }
+        case 'calendar_view': {
+          const { date } = parseNaturalDateTime(parsed.raw, todayIso);
+          const dayEvs = state.creatorLife.calendarEvents
+            .filter((e) => e.date === date)
+            .sort((a, b) => a.startTime.localeCompare(b.startTime));
+          navigateTo('more', 'calendar');
+          const msg =
+            dayEvs.length > 0
+              ? `You have ${dayEvs.length} event${dayEvs.length > 1 ? 's' : ''} on ${date}.`
+              : `Your calendar is clear on ${date}.`;
+          const reply = buildNaturalAgentReply({
+            summary: msg,
+            details: dayEvs.map((e) => `${e.startTime}–${e.endTime}: ${e.title}`),
+          });
+          respondEverywhere(reply.chatMarkdown, reply.spokenText, 'Calendar Schedule');
+          break;
+        }
+        case 'calendar_move': {
+          const { date, time } = parseNaturalDateTime(parsed.raw, todayIso);
+          const firstEv = state.creatorLife.calendarEvents[0];
+          if (!firstEv) {
+            const msg = 'No calendar events exist yet to move.';
+            respondEverywhere(msg, msg, 'Calendar Move', 'amber');
+            break;
+          }
+          const newStart = time || firstEv.startTime;
+          const newEnd = addMinutesToTime(newStart, 60);
+          setState((prev) => ({
+            ...prev,
+            creatorLife: {
+              ...prev.creatorLife,
+              calendarEvents: prev.creatorLife.calendarEvents.map((e) =>
+                e.id === firstEv.id ? { ...e, date, startTime: newStart, endTime: newEnd, updatedAt: Date.now() } : e,
+              ),
+            },
+          }));
+          const msg = `Moved "${firstEv.title}" to ${date} (${newStart}–${newEnd}).`;
+          respondEverywhere(msg, msg, 'Event Rescheduled');
+          break;
+        }
+        case 'reminder_create': {
+          const { date, time } = parseNaturalDateTime(parsed.raw, todayIso);
+          const cleanTitle = String(parsed.payload?.raw || parsed.raw)
+            .replace(/^(?:remind\s+me(?:\s+to)?|set\s+(?:a\s+)?reminder(?:\s+to|\s+for)?|yaad\s+dilana)\s*/i, '')
+            .replace(/\b(?:at|by)\s+\d{1,2}(?::\d{2})?\s*(?:am|pm)\b/gi, '')
+            .replace(/\b(?:today|tomorrow|kal|aaj|every\s+day|daily)\b/gi, '')
+            .trim() || 'KYROS Reminder';
+          const recurrence = /\b(every\s+day|daily|roz)\b/i.test(parsed.raw) ? 'daily' : 'none';
+          const res = createReminderDeduplicated(state.creatorLife.reminders, {
+            title: cleanTitle,
+            kind: recurrence === 'daily' ? 'recurring' : 'one-time',
+            triggerDate: date,
+            triggerTime: time || '09:00',
+            recurrence,
+          });
+          setState((prev) => ({
+            ...prev,
+            creatorLife: { ...prev.creatorLife, reminders: res.reminders },
+          }));
+          const msg = `Reminder set: "${cleanTitle}" on ${date} at ${time || '09:00'}${recurrence === 'daily' ? ' (daily)' : ''}.`;
+          respondEverywhere(msg, msg, 'Reminder Created');
           break;
         }
       }
@@ -1710,6 +2358,7 @@ export default function App() {
       apiKeys,
       state.study,
       state.files,
+      state.creatorLife,
       state.settings.hermes,
       state.settings.artemis,
       state.settings.providers,
@@ -2618,6 +3267,622 @@ export default function App() {
                     onOpenTerminalHistory={() => setActiveTab('terminal')}
                     memoryCount={state.memories.length}
                     shortcutCount={state.shortcuts.length}
+                    dailyTaskCount={state.creatorLife.dailyTasks.filter((t) => t.status !== 'completed').length}
+                    videoProjectCount={state.creatorLife.videoProjects.length}
+                    calendarEventCount={state.creatorLife.calendarEvents.length}
+                    reminderCount={state.creatorLife.reminders.filter((r) => r.status === 'active').length}
+                  />
+                )}
+                {moreSubView === 'command_center' && (
+                  <CommandCenterView
+                    creatorLife={state.creatorLife}
+                    onNavigateSubView={setMoreSubView}
+                    onRunDailyBriefing={() => void runCommandText('morning briefing')}
+                    onBack={() => setMoreSubView('hub')}
+                  />
+                )}
+                {(moreSubView === 'creator_studio' || moreSubView === 'creator_profile') && (
+                  <CreatorStudioView
+                    creatorLife={state.creatorLife}
+                    initialTab={moreSubView === 'creator_profile' ? 'profile' : 'studio'}
+                    onGenerateIdeas={async ({ format, topicHint, count }) => {
+                      const res = await generateVideoIdeas({
+                        profile: state.creatorLife.creatorProfile,
+                        recentIdeas: state.creatorLife.ideas,
+                        count,
+                        format,
+                        topicHint,
+                        aiContext: {
+                          provider: state.settings.providers.activeProvider,
+                          settings: state.settings.providers,
+                          apiKeys,
+                        },
+                      });
+                      setState((prev) => ({
+                        ...prev,
+                        creatorLife: { ...prev.creatorLife, ideas: [...res.ideas, ...prev.creatorLife.ideas] },
+                      }));
+                    }}
+                    onPromoteIdeaToMission={async (idea) => {
+                      const mission = createCreatorProductionMission({
+                        goal: `Prepare YouTube video: ${idea.title}`,
+                        topic: idea.title,
+                        format: idea.format,
+                      });
+                      const res = await runCreatorMissionSteps({
+                        mission,
+                        profile: state.creatorLife.creatorProfile,
+                        aiContext: {
+                          provider: state.settings.providers.activeProvider,
+                          settings: state.settings.providers,
+                          apiKeys,
+                        },
+                      });
+                      setState((prev) => ({
+                        ...prev,
+                        creatorLife: {
+                          ...prev.creatorLife,
+                          ideas: prev.creatorLife.ideas.map((i) =>
+                            i.id === idea.id ? { ...i, status: 'planned', updatedAt: Date.now() } : i,
+                          ),
+                          missions: [res.mission, ...prev.creatorLife.missions],
+                          videoProjects: res.createdProject
+                            ? [res.createdProject, ...prev.creatorLife.videoProjects]
+                            : prev.creatorLife.videoProjects,
+                          contentCalendar: res.createdCalendarMilestones
+                            ? [...res.createdCalendarMilestones, ...prev.creatorLife.contentCalendar]
+                            : prev.creatorLife.contentCalendar,
+                          dailyTasks: res.createdTasks
+                            ? [...res.createdTasks, ...prev.creatorLife.dailyTasks]
+                            : prev.creatorLife.dailyTasks,
+                        },
+                      }));
+                    }}
+                    onCreateSeoAndProject={async (topic, format) => {
+                      const seo = await generateYouTubeSeoPackage({
+                        topic,
+                        format,
+                        profile: state.creatorLife.creatorProfile,
+                        aiContext: {
+                          provider: state.settings.providers.activeProvider,
+                          settings: state.settings.providers,
+                          apiKeys,
+                        },
+                      });
+                      const bundle = buildVideoProjectFromSeo({ topic, format, seo });
+                      setState((prev) => ({
+                        ...prev,
+                        creatorLife: {
+                          ...prev.creatorLife,
+                          videoProjects: [bundle.project, ...prev.creatorLife.videoProjects],
+                          contentCalendar: [...bundle.calendarMilestones, ...prev.creatorLife.contentCalendar],
+                          dailyTasks: [...bundle.suggestedTasks, ...prev.creatorLife.dailyTasks],
+                        },
+                      }));
+                    }}
+                    onStartCreatorMission={async (topic, format) => {
+                      const mission = createCreatorProductionMission({
+                        goal: topic ? `Prepare YouTube video: ${topic}` : 'Prepare YouTube video',
+                        topic,
+                        format,
+                      });
+                      const res = await runCreatorMissionSteps({
+                        mission,
+                        profile: state.creatorLife.creatorProfile,
+                        aiContext: {
+                          provider: state.settings.providers.activeProvider,
+                          settings: state.settings.providers,
+                          apiKeys,
+                        },
+                      });
+                      setState((prev) => ({
+                        ...prev,
+                        creatorLife: {
+                          ...prev.creatorLife,
+                          missions: [res.mission, ...prev.creatorLife.missions],
+                          videoProjects: res.createdProject
+                            ? [res.createdProject, ...prev.creatorLife.videoProjects]
+                            : prev.creatorLife.videoProjects,
+                          contentCalendar: res.createdCalendarMilestones
+                            ? [...res.createdCalendarMilestones, ...prev.creatorLife.contentCalendar]
+                            : prev.creatorLife.contentCalendar,
+                          dailyTasks: res.createdTasks
+                            ? [...res.createdTasks, ...prev.creatorLife.dailyTasks]
+                            : prev.creatorLife.dailyTasks,
+                        },
+                      }));
+                    }}
+                    onPauseMission={(missionId) =>
+                      setState((prev) => ({
+                        ...prev,
+                        creatorLife: {
+                          ...prev.creatorLife,
+                          missions: prev.creatorLife.missions.map((m) =>
+                            m.id === missionId ? pauseCreatorMission(m) : m,
+                          ),
+                        },
+                      }))
+                    }
+                    onResumeMission={async (mission: CreatorMission) => {
+                      const res = await runCreatorMissionSteps({
+                        mission: { ...mission, status: 'running' },
+                        profile: state.creatorLife.creatorProfile,
+                        aiContext: {
+                          provider: state.settings.providers.activeProvider,
+                          settings: state.settings.providers,
+                          apiKeys,
+                        },
+                      });
+                      setState((prev) => ({
+                        ...prev,
+                        creatorLife: {
+                          ...prev.creatorLife,
+                          missions: prev.creatorLife.missions.map((m) =>
+                            m.id === mission.id ? res.mission : m,
+                          ),
+                          videoProjects: res.createdProject
+                            ? [res.createdProject, ...prev.creatorLife.videoProjects]
+                            : prev.creatorLife.videoProjects,
+                        },
+                      }));
+                    }}
+                    onCancelMission={(missionId) =>
+                      setState((prev) => ({
+                        ...prev,
+                        creatorLife: {
+                          ...prev.creatorLife,
+                          missions: prev.creatorLife.missions.map((m) =>
+                            m.id === missionId ? cancelCreatorMission(m) : m,
+                          ),
+                        },
+                      }))
+                    }
+                    onRequestMissionApproval={(mission) =>
+                      enqueueApproval({
+                        title: `Confirm Upload Readiness: ${mission.topic}`,
+                        action: 'Confirm YouTube Upload Readiness (Step 9)',
+                        target: mission.goal,
+                        expectedEffect:
+                          'Marks this MAYA Creator Mission and upload checklist ready for YouTube Studio. KYROS never publishes videos automatically.',
+                        riskLevel: 'T2',
+                        payload: { missionId: mission.id },
+                      })
+                    }
+                    onToggleChecklistItem={(projectId, itemId) =>
+                      setState((prev) => ({
+                        ...prev,
+                        creatorLife: {
+                          ...prev.creatorLife,
+                          videoProjects: prev.creatorLife.videoProjects.map((p) =>
+                            p.id === projectId
+                              ? {
+                                  ...p,
+                                  uploadChecklist: p.uploadChecklist.map((c) =>
+                                    c.id === itemId ? { ...c, completed: !c.completed } : c,
+                                  ),
+                                }
+                              : p,
+                          ),
+                        },
+                      }))
+                    }
+                    onUpdateProjectStatus={(projectId, status) =>
+                      setState((prev) => ({
+                        ...prev,
+                        creatorLife: {
+                          ...prev.creatorLife,
+                          videoProjects: prev.creatorLife.videoProjects.map((p) =>
+                            p.id === projectId ? { ...p, publishingStatus: status, updatedAt: Date.now() } : p,
+                          ),
+                        },
+                      }))
+                    }
+                    onUpdateCreatorProfile={(patch) =>
+                      setState((prev) => ({
+                        ...prev,
+                        creatorLife: {
+                          ...prev.creatorLife,
+                          creatorProfile: { ...prev.creatorLife.creatorProfile, ...patch, updatedAt: Date.now() },
+                        },
+                      }))
+                    }
+                    onSyncYouTubeReadOnly={async (token) => {
+                      setYouTubeSessionToken(token);
+                      const snap = await fetchAuthorizedYouTubeChannel();
+                      setState((prev) => ({
+                        ...prev,
+                        creatorLife: {
+                          ...prev.creatorLife,
+                          youtubeSnapshot: snap,
+                          connectedAccounts: prev.creatorLife.connectedAccounts.map((acc) =>
+                            acc.provider === 'youtube'
+                              ? {
+                                  ...acc,
+                                  status: 'connected',
+                                  displayName: snap.title,
+                                  grantedScopes: [...acc.requiredScopes],
+                                  lastSyncedAt: Date.now(),
+                                  errorMessage: undefined,
+                                }
+                              : acc,
+                          ),
+                        },
+                      }));
+                    }}
+                    onDisconnectYouTube={() => {
+                      disconnectYouTubeSession();
+                      setState((prev) => ({
+                        ...prev,
+                        creatorLife: {
+                          ...prev.creatorLife,
+                          youtubeSnapshot: undefined,
+                          connectedAccounts: prev.creatorLife.connectedAccounts.map((acc) =>
+                            acc.provider === 'youtube' ? { ...acc, status: 'disconnected', grantedScopes: [] } : acc,
+                          ),
+                        },
+                      }));
+                    }}
+                    onBack={() => setMoreSubView('hub')}
+                  />
+                )}
+                {moreSubView === 'content_calendar' && (
+                  <ContentCalendarView
+                    events={state.creatorLife.contentCalendar}
+                    onGenerateNextWeek={() => {
+                      const created = generateWeeklyContentCalendar(
+                        state.creatorLife.creatorProfile,
+                        state.creatorLife.contentCalendar,
+                        getTodayIso(),
+                      );
+                      setState((prev) => ({
+                        ...prev,
+                        creatorLife: {
+                          ...prev.creatorLife,
+                          contentCalendar: [...prev.creatorLife.contentCalendar, ...created],
+                        },
+                      }));
+                      setBannerNotice({
+                        title: 'Content Calendar',
+                        body:
+                          created.length > 0
+                            ? `Added ${created.length} milestones for next week.`
+                            : 'Next week milestones already exist.',
+                        tone: 'cyan',
+                      });
+                    }}
+                    onSyncToMainCalendar={() => {
+                      setState((prev) => {
+                        const synced = syncCreatorCalendarToLocalEvents(
+                          prev.creatorLife.contentCalendar,
+                          prev.creatorLife.calendarEvents,
+                        );
+                        setBannerNotice({
+                          title: 'Calendar Synced',
+                          body: `Added ${synced.addedCount} creator milestones to Calendar Intelligence.`,
+                          tone: 'cyan',
+                        });
+                        return {
+                          ...prev,
+                          creatorLife: { ...prev.creatorLife, calendarEvents: synced.events },
+                        };
+                      });
+                    }}
+                    onToggleStatus={(id) =>
+                      setState((prev) => ({
+                        ...prev,
+                        creatorLife: {
+                          ...prev.creatorLife,
+                          contentCalendar: prev.creatorLife.contentCalendar.map((e) =>
+                            e.id === id
+                              ? { ...e, status: e.status === 'completed' ? 'pending' : 'completed', updatedAt: Date.now() }
+                              : e,
+                          ),
+                        },
+                      }))
+                    }
+                    onRescheduleDate={(id, newDate) =>
+                      setState((prev) => ({
+                        ...prev,
+                        creatorLife: {
+                          ...prev.creatorLife,
+                          contentCalendar: prev.creatorLife.contentCalendar.map((e) =>
+                            e.id === id ? { ...e, date: newDate, updatedAt: Date.now() } : e,
+                          ),
+                        },
+                      }))
+                    }
+                    onBack={() => setMoreSubView('hub')}
+                  />
+                )}
+                {moreSubView === 'daily_tasks' && (
+                  <DailyTasksView
+                    tasks={state.creatorLife.dailyTasks}
+                    calendarEvents={state.creatorLife.calendarEvents}
+                    onAddNaturalTask={(raw) => {
+                      const draft = parseNaturalDailyTask(raw, getTodayIso());
+                      setState((prev) => {
+                        if (prev.creatorLife.dailyTasks.some((t) => t.dedupeKey === draft.dedupeKey)) {
+                          return prev;
+                        }
+                        const created: DailyTask = {
+                          ...draft,
+                          id: uid('dtask'),
+                          createdAt: Date.now(),
+                          updatedAt: Date.now(),
+                        };
+                        return {
+                          ...prev,
+                          creatorLife: {
+                            ...prev.creatorLife,
+                            dailyTasks: [created, ...prev.creatorLife.dailyTasks],
+                          },
+                        };
+                      });
+                    }}
+                    onToggleTaskComplete={(taskId) =>
+                      setState((prev) => ({
+                        ...prev,
+                        creatorLife: {
+                          ...prev.creatorLife,
+                          dailyTasks: prev.creatorLife.dailyTasks.map((t) =>
+                            t.id === taskId
+                              ? {
+                                  ...t,
+                                  status: t.status === 'completed' ? 'pending' : 'completed',
+                                  completedAt: t.status === 'completed' ? undefined : Date.now(),
+                                  updatedAt: Date.now(),
+                                }
+                              : t,
+                          ),
+                        },
+                      }))
+                    }
+                    onGenerateBreakdown={(taskId) =>
+                      setState((prev) => ({
+                        ...prev,
+                        creatorLife: {
+                          ...prev.creatorLife,
+                          dailyTasks: prev.creatorLife.dailyTasks.map((t) =>
+                            t.id === taskId
+                              ? { ...t, steps: generateTaskBreakdownSteps(t.title), updatedAt: Date.now() }
+                              : t,
+                          ),
+                        },
+                      }))
+                    }
+                    onToggleStepComplete={(taskId, stepId) =>
+                      setState((prev) => ({
+                        ...prev,
+                        creatorLife: {
+                          ...prev.creatorLife,
+                          dailyTasks: prev.creatorLife.dailyTasks.map((t) =>
+                            t.id === taskId
+                              ? {
+                                  ...t,
+                                  steps: t.steps.map((s) =>
+                                    s.id === stepId ? { ...s, completed: !s.completed } : s,
+                                  ),
+                                }
+                              : t,
+                          ),
+                        },
+                      }))
+                    }
+                    onRescheduleTask={(taskId, newDate) =>
+                      setState((prev) => ({
+                        ...prev,
+                        creatorLife: {
+                          ...prev.creatorLife,
+                          dailyTasks: prev.creatorLife.dailyTasks.map((t) =>
+                            t.id === taskId
+                              ? { ...t, dueDate: newDate, dedupeKey: buildTaskDedupeKey(t.title, newDate), updatedAt: Date.now() }
+                              : t,
+                          ),
+                        },
+                      }))
+                    }
+                    onDeleteTask={(taskId) =>
+                      setState((prev) => ({
+                        ...prev,
+                        creatorLife: {
+                          ...prev.creatorLife,
+                          dailyTasks: prev.creatorLife.dailyTasks.filter((t) => t.id !== taskId),
+                        },
+                      }))
+                    }
+                    onBack={() => setMoreSubView('hub')}
+                  />
+                )}
+                {moreSubView === 'daily_briefing' && (
+                  <DailyBriefingView
+                    history={state.creatorLife.briefingHistory}
+                    settings={state.creatorLife.briefingSettings}
+                    onGenerateBriefing={async () => {
+                      await runCommandText('morning briefing');
+                    }}
+                    onSpeakBriefing={speakText}
+                    onUpdateSettings={(patch) =>
+                      setState((prev) => ({
+                        ...prev,
+                        creatorLife: {
+                          ...prev.creatorLife,
+                          briefingSettings: { ...prev.creatorLife.briefingSettings, ...patch },
+                        },
+                      }))
+                    }
+                    onBack={() => setMoreSubView('hub')}
+                  />
+                )}
+                {moreSubView === 'calendar' && (
+                  <CalendarIntelligenceView
+                    events={state.creatorLife.calendarEvents}
+                    googleAccount={state.creatorLife.connectedAccounts.find((a) => a.provider === 'google_calendar')}
+                    onAddLocalEvent={(draft) =>
+                      setState((prev) => ({
+                        ...prev,
+                        creatorLife: {
+                          ...prev.creatorLife,
+                          calendarEvents: addCalendarEventDeduplicated(prev.creatorLife.calendarEvents, {
+                            ...draft,
+                            source: 'local',
+                          }).events,
+                        },
+                      }))
+                    }
+                    onRequestAddGoogleEvent={(draft) =>
+                      enqueueApproval({
+                        title: `Create Google Calendar Event: ${draft.title}`,
+                        action: 'Create Google Calendar Event',
+                        target: `${draft.date} (${draft.startTime}–${draft.endTime})`,
+                        expectedEffect: `Adds "${draft.title}" to your connected Google Calendar.`,
+                        riskLevel: 'T2',
+                        payload: { eventDraft: draft },
+                      })
+                    }
+                    onRequestDeleteGoogleEvent={(ev: CalendarEvent) =>
+                      enqueueApproval({
+                        title: `Delete Google Calendar Event`,
+                        action: 'Delete Google Calendar Event',
+                        target: ev.title,
+                        expectedEffect: `Removes "${ev.title}" from your Google Calendar.`,
+                        riskLevel: 'T2',
+                        payload: { googleEventId: ev.googleEventId, localId: ev.id },
+                      })
+                    }
+                    onDeleteLocalEvent={(id) =>
+                      setState((prev) => ({
+                        ...prev,
+                        creatorLife: {
+                          ...prev.creatorLife,
+                          calendarEvents: prev.creatorLife.calendarEvents.filter((e) => e.id !== id),
+                        },
+                      }))
+                    }
+                    onSyncGoogleCalendar={async () => {
+                      const fetched = await fetchGoogleCalendarEvents(30);
+                      setState((prev) => {
+                        let working = prev.creatorLife.calendarEvents.filter((e) => e.source !== 'google');
+                        for (const ev of fetched) {
+                          working = addCalendarEventDeduplicated(working, ev).events;
+                        }
+                        return {
+                          ...prev,
+                          creatorLife: {
+                            ...prev.creatorLife,
+                            calendarEvents: working,
+                            connectedAccounts: prev.creatorLife.connectedAccounts.map((acc) =>
+                              acc.provider === 'google_calendar'
+                                ? { ...acc, status: 'connected', lastSyncedAt: Date.now() }
+                                : acc,
+                            ),
+                          },
+                        };
+                      });
+                    }}
+                    onOpenConnections={() => setMoreSubView('calendar_connections')}
+                    onBack={() => setMoreSubView('hub')}
+                  />
+                )}
+                {moreSubView === 'reminders' && (
+                  <RemindersView
+                    reminders={state.creatorLife.reminders}
+                    onAddReminder={(draft) =>
+                      setState((prev) => ({
+                        ...prev,
+                        creatorLife: {
+                          ...prev.creatorLife,
+                          reminders: createReminderDeduplicated(prev.creatorLife.reminders, {
+                            ...draft,
+                            kind: draft.recurrence === 'none' ? 'one-time' : 'recurring',
+                          }).reminders,
+                        },
+                      }))
+                    }
+                    onDismissReminder={(id) =>
+                      setState((prev) => ({
+                        ...prev,
+                        creatorLife: {
+                          ...prev.creatorLife,
+                          reminders: prev.creatorLife.reminders.map((r) =>
+                            r.id === id ? { ...r, status: 'dismissed', updatedAt: Date.now() } : r,
+                          ),
+                        },
+                      }))
+                    }
+                    onDeleteReminder={(id) =>
+                      setState((prev) => ({
+                        ...prev,
+                        creatorLife: {
+                          ...prev.creatorLife,
+                          reminders: prev.creatorLife.reminders.filter((r) => r.id !== id),
+                        },
+                      }))
+                    }
+                    onBack={() => setMoreSubView('hub')}
+                  />
+                )}
+                {moreSubView === 'calendar_connections' && (
+                  <CalendarConnectionsView
+                    accounts={state.creatorLife.connectedAccounts}
+                    onConnectGoogleCalendar={async () => {
+                      const session = await signInGoogleCalendar();
+                      const fetched = await fetchGoogleCalendarEvents(30);
+                      setState((prev) => {
+                        let working = prev.creatorLife.calendarEvents.filter((e) => e.source !== 'google');
+                        for (const ev of fetched) {
+                          working = addCalendarEventDeduplicated(working, ev).events;
+                        }
+                        return {
+                          ...prev,
+                          creatorLife: {
+                            ...prev.creatorLife,
+                            calendarEvents: working,
+                            connectedAccounts: prev.creatorLife.connectedAccounts.map((acc) =>
+                              acc.provider === 'google_calendar'
+                                ? {
+                                    ...acc,
+                                    status: 'connected',
+                                    accountEmail: session.email,
+                                    displayName: session.displayName,
+                                    grantedScopes: [...acc.requiredScopes],
+                                    lastSyncedAt: Date.now(),
+                                    errorMessage: undefined,
+                                  }
+                                : acc,
+                            ),
+                          },
+                        };
+                      });
+                    }}
+                    onSyncGoogleCalendar={async () => {
+                      const fetched = await fetchGoogleCalendarEvents(30);
+                      setState((prev) => {
+                        let working = prev.creatorLife.calendarEvents.filter((e) => e.source !== 'google');
+                        for (const ev of fetched) {
+                          working = addCalendarEventDeduplicated(working, ev).events;
+                        }
+                        return {
+                          ...prev,
+                          creatorLife: { ...prev.creatorLife, calendarEvents: working },
+                        };
+                      });
+                    }}
+                    onDisconnectGoogleCalendar={async () => {
+                      await disconnectGoogleCalendar();
+                      setState((prev) => ({
+                        ...prev,
+                        creatorLife: {
+                          ...prev.creatorLife,
+                          connectedAccounts: prev.creatorLife.connectedAccounts.map((acc) =>
+                            acc.provider === 'google_calendar'
+                              ? { ...acc, status: 'disconnected', grantedScopes: [] }
+                              : acc,
+                          ),
+                        },
+                      }));
+                    }}
+                    onOpenCreatorStudio={() => setMoreSubView('creator_studio')}
+                    onBack={() => setMoreSubView('hub')}
                   />
                 )}
                 {moreSubView === 'launcher' && (
@@ -2742,6 +4007,8 @@ export default function App() {
                     apiKeys={apiKeys}
                     envStatus={envStatus}
                     hermesStatus={hermesStatus}
+                    ttsStatus={ttsStatus}
+                    ttsPlaybackStatus={ttsPlaybackStatus}
                     accessibilityEnabled={accessibilityEnabled}
                     onUpdateApiKeys={handleUpdateApiKeys}
                     onReplaceApiKeys={handleReplaceApiKeys}
@@ -2801,6 +4068,11 @@ export default function App() {
                     }
                     onTestHermes={handleDiscoverHermes}
                     onTestArtemis={() => void handleTestArtemis()}
+                    onTestVoice={() => {
+                      ttsEngineRef.current?.resetCloudAvailability();
+                      speakText('All KYROS systems are nominal. Your voice engine is online and ready.');
+                    }}
+                    onRefreshTtsStatus={refreshTtsStatus}
                     onRequestAccessibility={() => void handleRequestAccessibility()}
                     onExportBackup={() => {
                       triggerJsonDownload(`kyros-backup-${getTodayIso()}.json`, serializeBackup(state, apiKeys));

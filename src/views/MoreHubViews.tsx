@@ -4,19 +4,28 @@ import {
   AppWindow,
   ArrowLeft,
   Battery,
+  Bell,
   Brain,
+  CalendarDays,
+  CheckSquare,
+  Clapperboard,
   Cpu,
   ExternalLink,
   HardDrive,
   History,
+  LayoutDashboard,
+  Link2,
   Play,
   Plus,
   Search,
   Settings,
   Shield,
   Sparkles,
+  Sun,
   Trash2,
+  UserCheck,
   Wifi,
+  Youtube,
   Zap,
 } from 'lucide-react';
 import { ALLOWLISTED_WEB_APPS } from '../core/commandRouter';
@@ -40,6 +49,10 @@ interface MoreHubProps {
   onOpenTerminalHistory: () => void;
   memoryCount: number;
   shortcutCount: number;
+  dailyTaskCount?: number;
+  videoProjectCount?: number;
+  calendarEventCount?: number;
+  reminderCount?: number;
 }
 
 export const MoreHubPanel: React.FC<MoreHubProps> = ({
@@ -47,8 +60,75 @@ export const MoreHubPanel: React.FC<MoreHubProps> = ({
   onOpenTerminalHistory,
   memoryCount,
   shortcutCount,
+  dailyTaskCount = 0,
+  videoProjectCount = 0,
+  calendarEventCount = 0,
+  reminderCount = 0,
 }) => {
   const tiles = [
+    {
+      id: 'command_center' as const,
+      title: 'My Command Center',
+      desc: 'Unified hub for daily tasks, YouTube pipeline, calendar & briefing',
+      icon: LayoutDashboard,
+      accent: 'text-cyan-300',
+    },
+    {
+      id: 'creator_studio' as const,
+      title: `Creator Studio (${videoProjectCount})`,
+      desc: 'YouTube ideas, ethical SEO, thumbnails & 9-step MAYA missions',
+      icon: Youtube,
+      accent: 'text-rose-400',
+    },
+    {
+      id: 'content_calendar' as const,
+      title: 'Content Calendar',
+      desc: 'Weekly recording, editing, thumbnail & upload milestones',
+      icon: Clapperboard,
+      accent: 'text-violet-400',
+    },
+    {
+      id: 'daily_tasks' as const,
+      title: `Daily Tasks (${dailyTaskCount})`,
+      desc: 'Natural-language tasks, step breakdowns & daily schedule',
+      icon: CheckSquare,
+      accent: 'text-emerald-400',
+    },
+    {
+      id: 'daily_briefing' as const,
+      title: 'Daily Briefing',
+      desc: 'Voice & text morning briefing across life, creator & study',
+      icon: Sun,
+      accent: 'text-amber-300',
+    },
+    {
+      id: 'calendar' as const,
+      title: `Calendar Intelligence (${calendarEventCount})`,
+      desc: 'Conflict checks, free slot suggestions & Google Calendar sync',
+      icon: CalendarDays,
+      accent: 'text-sky-400',
+    },
+    {
+      id: 'reminders' as const,
+      title: `Reminders (${reminderCount})`,
+      desc: 'One-time & recurring daily/weekly alerts',
+      icon: Bell,
+      accent: 'text-amber-400',
+    },
+    {
+      id: 'calendar_connections' as const,
+      title: 'Calendar Connections',
+      desc: 'Official Google Calendar OAuth & YouTube read-only status',
+      icon: Link2,
+      accent: 'text-cyan-400',
+    },
+    {
+      id: 'creator_profile' as const,
+      title: 'Creator Profile',
+      desc: 'Configure channel niche, audience, style & upload cadence',
+      icon: UserCheck,
+      accent: 'text-indigo-300',
+    },
     {
       id: 'launcher' as const,
       title: 'App Launcher & Capabilities',
@@ -94,7 +174,7 @@ export const MoreHubPanel: React.FC<MoreHubProps> = ({
     {
       id: 'settings' as const,
       title: 'Settings',
-      desc: 'AI providers, Hermes bridge, voice, security, backup',
+      desc: 'AI providers, ElevenLabs/Gemini voice, security & backup',
       icon: Settings,
       accent: 'text-indigo-300',
     },
@@ -105,7 +185,7 @@ export const MoreHubPanel: React.FC<MoreHubProps> = ({
       <header>
         <h1 className="font-display text-2xl font-semibold text-white">More Modules</h1>
         <p className="text-xs text-slate-400 mt-0.5">
-          System subsystems, memory management, device capabilities, and configuration
+          Creator Studio, Daily Life Management, memory management, device capabilities, and configuration
         </p>
       </header>
 

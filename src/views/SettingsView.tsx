@@ -12,6 +12,7 @@ import {
   RotateCcw,
   Shield,
   Upload,
+  Volume2,
   XCircle,
 } from 'lucide-react';
 import { MoreSubHeader } from './MoreHubViews';
@@ -23,12 +24,17 @@ import {
 } from '../core/aiClient';
 import { countConfiguredApiKeys, exportApiKeysJson, parseApiKeysJson } from '../core/apiKeysStore';
 import { KYROS_APP_VERSION } from '../core/appVersion';
+import { ELEVENLABS_VOICE_PRESETS, GEMINI_TTS_VOICE_LIST } from '../core/speechEngine';
 import type {
   AIProviderId,
   ApiKeyVault,
   AppSettings,
+  GeminiTtsVoiceName,
   HermesStatus,
   StudyProfile,
+  TtsPlaybackStatus,
+  TtsProviderId,
+  TtsStatusSnapshot,
 } from '../types/kyros';
 
 interface SettingsViewProps {
@@ -37,6 +43,8 @@ interface SettingsViewProps {
   apiKeys: ApiKeyVault;
   envStatus: ProviderEnvStatus | null;
   hermesStatus: HermesStatus;
+  ttsStatus?: TtsStatusSnapshot | null;
+  ttsPlaybackStatus?: TtsPlaybackStatus | null;
   accessibilityEnabled?: boolean;
   onUpdateApiKeys: (patch: Partial<ApiKeyVault>) => void;
   onReplaceApiKeys: (keys: ApiKeyVault) => void;
@@ -49,6 +57,8 @@ interface SettingsViewProps {
   onUpdateStudyProfile: (patch: Partial<StudyProfile>) => void;
   onTestHermes: () => void;
   onTestArtemis?: () => void;
+  onTestVoice?: () => void;
+  onRefreshTtsStatus?: () => void;
   onRequestAccessibility?: () => void;
   onExportBackup: () => void;
   onImportBackup: (jsonText: string) => void;
@@ -94,6 +104,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   apiKeys,
   envStatus,
   hermesStatus,
+  ttsStatus = null,
+  ttsPlaybackStatus = null,
   accessibilityEnabled = false,
   onUpdateApiKeys,
   onReplaceApiKeys,
@@ -106,6 +118,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   onUpdateStudyProfile,
   onTestHermes,
   onTestArtemis,
+  onTestVoice,
+  onRefreshTtsStatus,
   onRequestAccessibility,
   onExportBackup,
   onImportBackup,
@@ -859,25 +873,153 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           </label>
         </div>
 
-        <div className="kyros-panel rounded-2xl p-5 space-y-3">
-          <h2 className="font-display text-base font-semibold text-white">Voice Settings</h2>
-          <div>
-            <label htmlFor="set-voice-lang" className="block text-[11px] text-slate-400 mb-1">
-              Recognition & Speech Language
-            </label>
-            <select
-              id="set-voice-lang"
-              value={settings.voice.language}
-              onChange={(e) =>
-                onUpdateVoice({ language: e.target.value as AppSettings['voice']['language'] })
-              }
-              className="w-full rounded-xl bg-slate-900 border border-slate-700/80 px-3 py-2 text-xs text-white"
-            >
-              <option value="en-IN">English / Hinglish (en-IN)</option>
-              <option value="en-US">English (en-US)</option>
-              <option value="hi-IN">Hindi (hi-IN)</option>
-            </select>
+        <div className="kyros-panel rounded-2xl p-5 space-y-3" data-testid="settings-voice-section">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 className="font-display text-base font-semibold text-white">Voice &amp; TTS Engine</h2>
+            <div className="flex items-center gap-2">
+              {onRefreshTtsStatus && (
+                <button
+                  type="button"
+                  onClick={onRefreshTtsStatus}
+                  aria-label="Refresh TTS server status"
+                  className="min-h-[30px] px-2.5 rounded-lg bg-slate-900 border border-slate-700 text-[11px] text-slate-300 hover:border-cyan-400/50 inline-flex items-center gap-1 cursor-pointer"
+                >
+                  <RefreshCw className="w-3 h-3" />
+                  <span>Check TTS</span>
+                </button>
+              )}
+              {onTestVoice && (
+                <button
+                  type="button"
+                  data-testid="test-voice-btn"
+                  onClick={onTestVoice}
+                  className="min-h-[30px] px-3 rounded-lg bg-cyan-500/20 border border-cyan-400/40 text-[11px] font-medium text-cyan-200 hover:bg-cyan-500/30 inline-flex items-center gap-1 cursor-pointer"
+                >
+                  <Volume2 className="w-3 h-3" />
+                  <span>Test Voice</span>
+                </button>
+              )}
+            </div>
           </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+            <div>
+              <label htmlFor="set-tts-provider" className="block text-[11px] text-slate-400 mb-1">
+                TTS Voice Provider
+              </label>
+              <select
+                id="set-tts-provider"
+                data-testid="set-tts-provider"
+                value={settings.voice.ttsProvider || 'elevenlabs'}
+                onChange={(e) => onUpdateVoice({ ttsProvider: e.target.value as TtsProviderId })}
+                className="w-full rounded-xl bg-slate-900 border border-slate-700/80 px-3 py-2 text-xs text-white"
+              >
+                <option value="elevenlabs">ElevenLabs (Primary · Flash v2.5)</option>
+                <option value="gemini">Gemini TTS (Secondary · Flash Lite TTS)</option>
+                <option value="device">Device Web Speech (Offline Fallback)</option>
+              </select>
+            </div>
+            <div>
+              <label htmlFor="set-voice-lang" className="block text-[11px] text-slate-400 mb-1">
+                Recognition &amp; Speech Language
+              </label>
+              <select
+                id="set-voice-lang"
+                value={settings.voice.language}
+                onChange={(e) =>
+                  onUpdateVoice({ language: e.target.value as AppSettings['voice']['language'] })
+                }
+                className="w-full rounded-xl bg-slate-900 border border-slate-700/80 px-3 py-2 text-xs text-white"
+              >
+                <option value="en-IN">English / Hinglish (en-IN)</option>
+                <option value="en-US">English (en-US)</option>
+                <option value="hi-IN">Hindi (hi-IN)</option>
+              </select>
+            </div>
+          </div>
+
+          {(settings.voice.ttsProvider || 'elevenlabs') === 'elevenlabs' && (
+            <div className="space-y-2 pt-1">
+              <div>
+                <label htmlFor="set-el-preset" className="block text-[11px] text-slate-400 mb-1">
+                  ElevenLabs Voice Preset
+                </label>
+                <select
+                  id="set-el-preset"
+                  value={
+                    ELEVENLABS_VOICE_PRESETS.some((v) => v.id === settings.voice.elevenLabsVoiceId)
+                      ? settings.voice.elevenLabsVoiceId
+                      : 'custom'
+                  }
+                  onChange={(e) => {
+                    if (e.target.value !== 'custom') {
+                      onUpdateVoice({ elevenLabsVoiceId: e.target.value });
+                    }
+                  }}
+                  className="w-full rounded-xl bg-slate-900 border border-slate-700/80 px-3 py-2 text-xs text-white"
+                >
+                  {ELEVENLABS_VOICE_PRESETS.map((v) => (
+                    <option key={v.id} value={v.id}>
+                      {v.name}
+                    </option>
+                  ))}
+                  <option value="custom">Custom ElevenLabs Voice ID</option>
+                </select>
+              </div>
+              <div>
+                <label htmlFor="set-el-voice-id" className="block text-[11px] text-slate-400 mb-1">
+                  ElevenLabs Voice ID
+                </label>
+                <input
+                  id="set-el-voice-id"
+                  type="text"
+                  value={settings.voice.elevenLabsVoiceId || 'JBFqnCBsd6RMkjVDRZzb'}
+                  onChange={(e) => onUpdateVoice({ elevenLabsVoiceId: e.target.value.trim() })}
+                  placeholder="JBFqnCBsd6RMkjVDRZzb"
+                  className="w-full rounded-xl bg-slate-900 border border-slate-700/80 px-3 py-1.5 text-xs text-white font-mono-tabular"
+                />
+              </div>
+            </div>
+          )}
+
+          {(settings.voice.ttsProvider || 'elevenlabs') === 'gemini' && (
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-1">
+              <div>
+                <label htmlFor="set-gemini-tts-voice" className="block text-[11px] text-slate-400 mb-1">
+                  Gemini Prebuilt Voice
+                </label>
+                <select
+                  id="set-gemini-tts-voice"
+                  value={settings.voice.geminiTtsVoice || 'Kore'}
+                  onChange={(e) =>
+                    onUpdateVoice({ geminiTtsVoice: e.target.value as GeminiTtsVoiceName })
+                  }
+                  className="w-full rounded-xl bg-slate-900 border border-slate-700/80 px-3 py-2 text-xs text-white"
+                >
+                  {GEMINI_TTS_VOICE_LIST.map((v) => (
+                    <option key={v} value={v}>
+                      {v}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label htmlFor="set-gemini-tts-model" className="block text-[11px] text-slate-400 mb-1">
+                  Gemini TTS Model
+                </label>
+                <select
+                  id="set-gemini-tts-model"
+                  value={settings.voice.geminiTtsModel || 'gemini-3.8-flash-lite-tts'}
+                  onChange={(e) => onUpdateVoice({ geminiTtsModel: e.target.value })}
+                  className="w-full rounded-xl bg-slate-900 border border-slate-700/80 px-3 py-2 text-xs text-white font-mono-tabular"
+                >
+                  <option value="gemini-3.8-flash-lite-tts">gemini-3.8-flash-lite-tts (Fast)</option>
+                  <option value="gemini-3.8-flash-tts">gemini-3.8-flash-tts (Expressive)</option>
+                </select>
+              </div>
+            </div>
+          )}
+
           <label className="flex items-center justify-between text-xs text-slate-300 cursor-pointer pt-2 border-t border-slate-800/80">
             <span>Auto-Speak Assistant Responses (TTS)</span>
             <input
@@ -887,13 +1029,23 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               className="accent-cyan-400"
             />
           </label>
+          <label className="flex items-center justify-between text-xs text-slate-300 cursor-pointer">
+            <span>Auto-Fallback to Device Voice if Cloud TTS Unavailable</span>
+            <input
+              type="checkbox"
+              checked={settings.voice.ttsFallbackToDevice !== false}
+              onChange={(e) => onUpdateVoice({ ttsFallbackToDevice: e.target.checked })}
+              className="accent-cyan-400"
+            />
+          </label>
           <div className="pt-2 border-t border-slate-800/80">
             <div className="flex justify-between text-xs text-slate-400 mb-1">
-              <span>Speech Rate</span>
+              <span>Speaking Speed</span>
               <span className="font-mono-tabular text-cyan-300">{settings.voice.speechRate.toFixed(1)}x</span>
             </div>
             <input
               type="range"
+              aria-label="Speaking Speed"
               min={0.7}
               max={1.5}
               step={0.1}
@@ -901,6 +1053,32 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               onChange={(e) => onUpdateVoice({ speechRate: Number(e.target.value) })}
               className="w-full accent-cyan-400"
             />
+          </div>
+
+          <div
+            data-testid="tts-connection-status"
+            className="rounded-xl bg-slate-950/70 border border-slate-800/90 p-3 text-[11px] space-y-1"
+          >
+            <div className="flex items-center justify-between text-slate-300">
+              <span>Cloud TTS Availability</span>
+              <span className="font-mono-tabular text-cyan-300">
+                EL: {ttsStatus?.elevenlabs.configured ? 'Configured' : 'Server Secret Missing'} · Gemini:{' '}
+                {ttsStatus?.gemini.configured || Boolean(apiKeys.gemini) ? 'Ready' : 'Key Missing'}
+              </span>
+            </div>
+            {ttsPlaybackStatus && (
+              <div
+                className={
+                  ttsPlaybackStatus.state === 'error'
+                    ? 'text-rose-300'
+                    : ttsPlaybackStatus.state === 'fallback'
+                      ? 'text-amber-300'
+                      : 'text-emerald-300'
+                }
+              >
+                Playback ({ttsPlaybackStatus.provider}): {ttsPlaybackStatus.message}
+              </div>
+            )}
           </div>
         </div>
       </section>

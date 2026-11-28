@@ -128,7 +128,10 @@ export function parseNaturalDailyTask(
   const { date, time } = parseNaturalDateTime(rawText, referenceIso);
   const cleanedTitle = rawText
     .replace(/^(?:hey\s+)?kyros[\s,.:-]*/i, '')
-    .replace(/^(?:add\s+(?:a\s+)?task(?:\s+to)?|create\s+(?:a\s+)?task(?:\s+to)?|remind\s+me(?:\s+to)?|new\s+task:?)\s+/i, '')
+    .replace(
+      /^(?:(?:add|create|make|new)\s+(?:a\s+)?(?:daily\s+)?task(?:\s+(?:to|for))?|remind\s+me(?:\s+to)?|daily\s+task:?)\s+/i,
+      '',
+    )
     .replace(/\b(?:by|at)\s+\d{1,2}(?::\d{2})?\s*(?:am|pm)\b/gi, '')
     .replace(/\b(?:on\s+)?(?:today|tomorrow|tmrw|tonight|aaj|kal|parso|sunday|monday|tuesday|wednesday|thursday|friday|saturday)\b/gi, '')
     .replace(/\s{2,}/g, ' ')

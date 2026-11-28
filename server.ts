@@ -238,6 +238,275 @@ app.get('/api/providers/status', (_req, res) => {
   });
 });
 
+// --- API: KYROS TTS Status, Voices & Synthesis (ElevenLabs Primary + Gemini Secondary) ---
+const ELEVENLABS_VOICE_PRESETS = [
+  { id: 'JBFqnCBsd6RMkjVDRZzb', name: 'George (Calm British · JARVIS-like)', accent: 'British' },
+  { id: '21m00Tcm4TlvDq8ikWAM', name: 'Rachel (Clear & Composed)', accent: 'American' },
+  { id: 'pNInz6obpgDQGcFmaJgB', name: 'Adam (Deep Narration)', accent: 'American' },
+  { id: 'EXAVITQu4vr4xnSDxMaL', name: 'Bella (Warm Conversational)', accent: 'American' },
+  { id: '9BWtsMINqrJLrRacOk9x', name: 'Aria (Expressive Multilingual)', accent: 'Multilingual' },
+  { id: 'ErXwobaYiN019PkySvjV', name: 'Antoni (Crisp & Focused)', accent: 'American' },
+];
+
+const GEMINI_TTS_VOICES = ['Kore', 'Puck', 'Charon', 'Fenrir', 'Zephyr'] as const;
+
+function sanitizeElevenLabsVoiceId(raw?: string): string {
+  const clean = (raw || process.env.ELEVENLABS_VOICE_ID || 'JBFqnCBsd6RMkjVDRZzb').trim();
+  if (/^[a-zA-Z0-9_-]{8,64}$/.test(clean)) return clean;
+  return 'JBFqnCBsd6RMkjVDRZzb';
+}
+
+function resolveGeminiTtsModel(raw?: string): string {
+  const clean = (raw || process.env.GEMINI_TTS_MODEL || 'gemini-3.8-flash-lite-tts').trim();
+  if (clean === 'gemini-2.5-flash-tts') return 'gemini-3.8-flash-lite-tts';
+  if (clean === 'gemini-3.8-flash-tts' || clean === 'gemini-3.8-flash-lite-tts') return clean;
+  return 'gemini-3.8-flash-lite-tts';
+}
+
+function resolveGeminiTtsVoice(raw?: string): (typeof GEMINI_TTS_VOICES)[number] {
+  const clean = (raw || process.env.GEMINI_TTS_VOICE || 'Kore').trim();
+  return (GEMINI_TTS_VOICES as readonly string[]).includes(clean)
+    ? (clean as (typeof GEMINI_TTS_VOICES)[number])
+    : 'Kore';
+}
+
+app.get('/api/tts/status', (req, res) => {
+  const hasElevenLabs = Boolean(process.env.ELEVENLABS_API_KEY?.trim());
+  const userGeminiKey = readUserApiKeyHeader(req);
+  const hasGemini = Boolean(getGeminiClient(userGeminiKey));
+  const defaultVoiceId = sanitizeElevenLabsVoiceId();
+
+  res.json({
+    elevenlabs: {
+      configured: hasElevenLabs,
+      model: process.env.ELEVENLABS_MODEL_ID?.trim() || 'eleven_flash_v2_5',
+      defaultVoiceId,
+    },
+    gemini: {
+      configured: hasGemini,
+      defaultModel: resolveGeminiTtsModel(),
+      defaultVoice: resolveGeminiTtsVoice(),
+      voices: [...GEMINI_TTS_VOICES],
+    },
+    activeDefault: hasElevenLabs ? 'elevenlabs' : hasGemini ? 'gemini' : 'device',
+  });
+});
+
+app.get('/api/tts/voices', async (_req, res) => {
+  const apiKey = process.env.ELEVENLABS_API_KEY?.trim();
+  let elevenLabsVoices = ELEVENLABS_VOICE_PRESETS;
+
+  if (apiKey) {
+    try {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 5000);
+      const resp = await fetch('https://api.elevenlabs.io/v1/voices', {
+        headers: { 'xi-api-key': apiKey, Accept: 'application/json' },
+        signal: controller.signal,
+      });
+      clearTimeout(timer);
+      if (resp.ok) {
+        const json = (await resp.json().catch(() => ({}))) as {
+          voices?: Array<{ voice_id?: string; name?: string; labels?: Record<string, string> }>;
+        };
+        if (Array.isArray(json.voices) && json.voices.length > 0) {
+          elevenLabsVoices = json.voices
+            .filter((v) => v.voice_id && v.name)
+            .slice(0, 24)
+            .map((v) => ({
+              id: String(v.voice_id),
+              name: String(v.name),
+              accent: String(v.labels?.accent || v.labels?.language || 'Voice'),
+            }));
+        }
+      }
+    } catch {
+      // Keep curated preset list if ElevenLabs voices directory times out
+    }
+  }
+
+  res.json({
+    elevenlabs: elevenLabsVoices,
+    gemini: [...GEMINI_TTS_VOICES],
+  });
+});
+
+app.post('/api/tts/speak', async (req, res) => {
+  const body = (req.body || {}) as {
+    text?: unknown;
+    provider?: unknown;
+    voiceId?: unknown;
+    geminiVoice?: unknown;
+    geminiModel?: unknown;
+    language?: unknown;
+    speed?: unknown;
+  };
+
+  const rawText = typeof body.text === 'string' ? body.text.trim() : '';
+  if (!rawText) {
+    return res.status(400).json({ error: 'Text is required for speech synthesis.' });
+  }
+  const safeText = rawText.slice(0, 2500);
+  const requestedProvider =
+    body.provider === 'gemini' || body.provider === 'elevenlabs' ? body.provider : 'elevenlabs';
+  const rawSpeed = typeof body.speed === 'number' && Number.isFinite(body.speed) ? body.speed : 1.0;
+
+  if (requestedProvider === 'elevenlabs') {
+    const apiKey = process.env.ELEVENLABS_API_KEY?.trim();
+    if (!apiKey) {
+      return res.status(503).json({
+        error: 'ElevenLabs API key is not configured on the server (set ELEVENLABS_API_KEY).',
+        code: 'ELEVENLABS_UNCONFIGURED',
+      });
+    }
+
+    const voiceId = sanitizeElevenLabsVoiceId(typeof body.voiceId === 'string' ? body.voiceId : undefined);
+    const modelId = process.env.ELEVENLABS_MODEL_ID?.trim() || 'eleven_flash_v2_5';
+    const clampedSpeed = Math.max(0.7, Math.min(1.2, rawSpeed));
+
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 14000);
+    try {
+      const upstream = await fetch(
+        `https://api.elevenlabs.io/v1/text-to-speech/${encodeURIComponent(voiceId)}/stream?output_format=mp3_44100_128`,
+        {
+          method: 'POST',
+          headers: {
+            'xi-api-key': apiKey,
+            'Content-Type': 'application/json',
+            Accept: 'audio/mpeg',
+          },
+          body: JSON.stringify({
+            text: safeText,
+            model_id: modelId,
+            voice_settings: {
+              stability: 0.48,
+              similarity_boost: 0.78,
+              speed: clampedSpeed,
+            },
+          }),
+          signal: controller.signal,
+        },
+      );
+      clearTimeout(timer);
+
+      if (!upstream.ok) {
+        const errBody = await upstream.text().catch(() => '');
+        const mappedStatus =
+          upstream.status === 401 || upstream.status === 403 || upstream.status === 429
+            ? upstream.status
+            : 502;
+        const msg =
+          upstream.status === 401 || upstream.status === 403
+            ? 'ElevenLabs rejected the server API key (unauthorized).'
+            : upstream.status === 429
+              ? 'ElevenLabs rate limit or character quota reached.'
+              : `ElevenLabs synthesis failed (HTTP ${upstream.status}): ${errBody.slice(0, 140) || upstream.statusText}`;
+        return res.status(mappedStatus).json({ error: msg, code: `ELEVENLABS_${upstream.status}` });
+      }
+
+      const audioBuffer = Buffer.from(await upstream.arrayBuffer());
+      if (audioBuffer.length === 0) {
+        return res.status(502).json({ error: 'ElevenLabs returned empty audio output.' });
+      }
+      res.setHeader('Content-Type', 'audio/mpeg');
+      res.setHeader('X-KYROS-TTS-Provider', 'elevenlabs');
+      res.setHeader('Cache-Control', 'no-store');
+      return res.send(audioBuffer);
+    } catch (err) {
+      clearTimeout(timer);
+      const isAbort = err instanceof Error && err.name === 'AbortError';
+      return res.status(isAbort ? 504 : 502).json({
+        error: isAbort
+          ? 'ElevenLabs TTS timed out.'
+          : `ElevenLabs TTS request failed: ${err instanceof Error ? err.message : 'network error'}`,
+      });
+    }
+  }
+
+  // Secondary Gemini TTS (unary WAV via @google/genai)
+  const ai = getGeminiClient(readUserApiKeyHeader(req));
+  if (!ai) {
+    return res.status(503).json({
+      error: 'Gemini TTS requires GEMINI_API_KEY on the server or in Settings > API Keys.',
+      code: 'GEMINI_TTS_UNCONFIGURED',
+    });
+  }
+
+  const ttsModel = resolveGeminiTtsModel(typeof body.geminiModel === 'string' ? body.geminiModel : undefined);
+  const voiceName = resolveGeminiTtsVoice(typeof body.geminiVoice === 'string' ? body.geminiVoice : undefined);
+
+  try {
+    const controller = new AbortController();
+    let response;
+    try {
+      response = await withTimeoutRace(
+        ai.models.generateContent({
+          model: ttsModel,
+          contents: [
+            {
+              role: 'user',
+              parts: [{ text: safeText }],
+            },
+          ],
+          config: {
+            responseModalities: ['AUDIO'],
+            speechConfig: {
+              voiceConfig: {
+                prebuiltVoiceConfig: {
+                  voiceName,
+                },
+              },
+            },
+          },
+        }),
+        18000,
+        controller.signal,
+      );
+    } catch (firstErr) {
+      const firstMsg = firstErr instanceof Error ? firstErr.message : '';
+      if (/Unknown name.*speechConfig|INVALID_ARGUMENT/i.test(firstMsg)) {
+        response = await withTimeoutRace(
+          ai.models.generateContent({
+            model: ttsModel,
+            contents: [{ role: 'user', parts: [{ text: safeText }] }],
+            config: {
+              responseModalities: ['AUDIO'],
+            },
+          }),
+          18000,
+          controller.signal,
+        );
+      } else {
+        throw firstErr;
+      }
+    }
+
+    const base64Audio = response.candidates?.[0]?.content?.parts?.[0]?.inlineData?.data;
+    if (!base64Audio) {
+      return res.status(502).json({ error: 'Gemini TTS returned no audio data.' });
+    }
+    const audioBuffer = Buffer.from(base64Audio, 'base64');
+    res.setHeader('Content-Type', 'audio/wav');
+    res.setHeader('X-KYROS-TTS-Provider', 'gemini');
+    res.setHeader('Cache-Control', 'no-store');
+    return res.send(audioBuffer);
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : 'Gemini TTS generation failed.';
+    const isRate = /\b429\b|quota|RESOURCE_EXHAUSTED/i.test(msg);
+    const isUnsupported = /Unknown name|INVALID_ARGUMENT|NOT_FOUND/i.test(msg);
+    const isTimeout = err instanceof Error && err.name === 'AbortError';
+    return res.status(isTimeout ? 504 : isRate ? 429 : isUnsupported ? 503 : 502).json({
+      error: isRate
+        ? 'Gemini TTS rate limit reached.'
+        : isUnsupported
+          ? 'Gemini audio synthesis is unsupported by the current upstream gateway.'
+          : msg.slice(0, 220),
+      code: isUnsupported ? 'GEMINI_TTS_UNAVAILABLE' : undefined,
+    });
+  }
+});
+
 interface ChatMessageInput {
   role: 'user' | 'assistant' | 'system';
   content: string;

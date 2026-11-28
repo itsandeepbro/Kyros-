@@ -484,7 +484,12 @@ export function createInitialSeedState(now: Date = new Date()): PersistedAppStat
       wakeWordEnabled: false,
       micHardDisabled: false,
       language: 'en-IN',
-      speechRate: 1.05,
+      speechRate: 1.0,
+      ttsProvider: 'elevenlabs',
+      elevenLabsVoiceId: 'JBFqnCBsd6RMkjVDRZzb',
+      geminiTtsVoice: 'Kore',
+      geminiTtsModel: 'gemini-3.8-flash-lite-tts',
+      ttsFallbackToDevice: true,
     },
   };
 

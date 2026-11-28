@@ -22,6 +22,22 @@ function getLatestStudyTopicHint(study: StudyState): string | null {
   return firstPendingChapter?.title || null;
 }
 
+const JARVIS_OPENINGS = [
+  'Certainly, Sir.',
+  'Right away, Sir.',
+  'On it, Sir.',
+  'Understood, Sir.',
+  'Very well, Sir.',
+] as const;
+
+let jarvisCursor = 0;
+
+function nextJarvisOpening(): string {
+  const opener = JARVIS_OPENINGS[jarvisCursor % JARVIS_OPENINGS.length];
+  jarvisCursor += 1;
+  return opener;
+}
+
 export function buildJarvisAppOpenReply(params: {
   appName: string;
   appId?: string;
@@ -33,18 +49,19 @@ export function buildJarvisAppOpenReply(params: {
   const { appName, appId, url, searchQuery, openedNative, study } = params;
   const topicHint = getLatestStudyTopicHint(study);
   const actionVerb = openedNative ? `launching ${appName}` : `opening ${appName}`;
+  const opener = nextJarvisOpening();
 
   if (searchQuery) {
-    const spokenText = `Certainly, Sir. I am ${actionVerb} and searching for ${searchQuery} right away. Let me know if you need notes or a summary alongside it.`;
+    const spokenText = `${opener} I am ${actionVerb} and searching for ${searchQuery} right away. Let me know if you need notes or a summary alongside it.`;
     const chatMarkdown = [
-      `Certainly, Sir. I am ${actionVerb} and searching for **${searchQuery}** right away. Let me know if you would like notes or a quick summary alongside it.`,
+      `${opener} I am ${actionVerb} and searching for **${searchQuery}** right away. Let me know if you would like notes or a quick summary alongside it.`,
       '',
       `[Open ${appName}: "${searchQuery}"](${url})`,
     ].join('\n');
     return {
       spokenText,
       chatMarkdown,
-      bannerText: `Certainly, Sir. Opening ${appName} for "${searchQuery}".`,
+      bannerText: `${opener} Opening ${appName} for "${searchQuery}".`,
     };
   }
 
@@ -54,8 +71,8 @@ export function buildJarvisAppOpenReply(params: {
       : null;
 
     const spokenText = topicHint
-      ? `Certainly, Sir. I am ${actionVerb} for you now. What would you like to see there, or shall I resume a lecture on ${topicHint}?`
-      : `Certainly, Sir. I am ${actionVerb} for you now. What would you like to watch there?`;
+      ? `${opener} I am ${actionVerb} for you now. What would you like to see there, or shall I resume a lecture on ${topicHint}?`
+      : `${opener} I am ${actionVerb} for you now. What would you like to watch there?`;
 
     const links = [`[Open YouTube](${url})`];
     if (topicHint && lectureSearchUrl) {
@@ -64,8 +81,8 @@ export function buildJarvisAppOpenReply(params: {
 
     const chatMarkdown = [
       topicHint
-        ? `Certainly, Sir. I am ${actionVerb} for you now. What would you like to see there, or shall I resume our previous lecture on **${topicHint}**?`
-        : `Certainly, Sir. I am ${actionVerb} for you now. What would you like to watch there?`,
+        ? `${opener} I am ${actionVerb} for you now. What would you like to see there, or shall I resume our previous lecture on **${topicHint}**?`
+        : `${opener} I am ${actionVerb} for you now. What would you like to watch there?`,
       '',
       links.join(' · '),
     ].join('\n');
@@ -74,20 +91,20 @@ export function buildJarvisAppOpenReply(params: {
       spokenText,
       chatMarkdown,
       bannerText: topicHint
-        ? `Certainly, Sir. Opening YouTube — ready to resume ${topicHint} or watch anything you choose.`
-        : 'Certainly, Sir. Opening YouTube now.',
+        ? `${opener} Opening YouTube — ready to resume ${topicHint} or watch anything you choose.`
+        : `${opener} Opening YouTube now.`,
     };
   }
 
   if (appId === 'ncert' || appId === 'khanacademy' || appId === 'wikipedia' || appId === 'desmos') {
     const spokenText = topicHint
-      ? `Certainly, Sir. I am ${actionVerb} now. Shall we continue with ${topicHint}, or is there another topic you wish to explore?`
-      : `Certainly, Sir. I am ${actionVerb} for you now. What topic shall we look into?`;
+      ? `${opener} I am ${actionVerb} now. Shall we continue with ${topicHint}, or is there another topic you wish to explore?`
+      : `${opener} I am ${actionVerb} for you now. What topic shall we look into?`;
 
     const chatMarkdown = [
       topicHint
-        ? `Certainly, Sir. I am ${actionVerb} now. Shall we continue with **${topicHint}**, or is there another topic you would like to explore?`
-        : `Certainly, Sir. I am ${actionVerb} for you now. What topic shall we look into?`,
+        ? `${opener} I am ${actionVerb} now. Shall we continue with **${topicHint}**, or is there another topic you would like to explore?`
+        : `${opener} I am ${actionVerb} for you now. What topic shall we look into?`,
       '',
       `[Open ${appName}](${url})`,
     ].join('\n');
@@ -95,13 +112,13 @@ export function buildJarvisAppOpenReply(params: {
     return {
       spokenText,
       chatMarkdown,
-      bannerText: `Certainly, Sir. Opening ${appName}.`,
+      bannerText: `${opener} Opening ${appName}.`,
     };
   }
 
-  const spokenText = `Certainly, Sir. I am ${actionVerb} for you now. What would you like to see or accomplish there?`;
+  const spokenText = `${opener} I am ${actionVerb} for you now. What would you like to see or accomplish there?`;
   const chatMarkdown = [
-    `Certainly, Sir. I am ${actionVerb} for you now. What would you like to see or accomplish there?`,
+    `${opener} I am ${actionVerb} for you now. What would you like to see or accomplish there?`,
     '',
     `[Open ${appName}](${url})`,
   ].join('\n');
@@ -109,12 +126,13 @@ export function buildJarvisAppOpenReply(params: {
   return {
     spokenText,
     chatMarkdown,
-    bannerText: `Certainly, Sir. Opening ${appName}.`,
+    bannerText: `${opener} Opening ${appName}.`,
   };
 }
 
 export function buildJarvisTimerReply(minutesLabel: string): JarvisReplyBundle {
-  const text = `Certainly, Sir. Your ${minutesLabel} focus timer is now active in the Focus Room. I shall keep track of your progress.`;
+  const opener = nextJarvisOpening();
+  const text = `${opener} Your ${minutesLabel} focus timer is now active in the Focus Room. I shall keep track of your progress.`;
   return {
     spokenText: text,
     chatMarkdown: text,
@@ -128,8 +146,8 @@ export function buildJarvisBatteryReply(
 ): JarvisReplyBundle {
   const text =
     batteryLevelPercent !== null
-      ? `At your service, Sir. Power levels stand at ${batteryLevelPercent}%${charging ? ' and currently charging' : ''}.`
-      : 'At your service, Sir. This browser environment does not expose live battery telemetry directly, though all local KYROS systems are nominal.';
+      ? `Power levels stand at ${batteryLevelPercent}%${charging ? ' and currently charging' : ''}.`
+      : 'This browser environment does not expose live battery telemetry directly, though all local KYROS systems are nominal.';
   return {
     spokenText: text,
     chatMarkdown: text,
@@ -142,13 +160,14 @@ export function buildJarvisTorchReply(
   ok: boolean,
   detail: string,
 ): JarvisReplyBundle {
+  const opener = nextJarvisOpening();
   const actionText = enabled ? 'illuminated the device torch' : 'switched off the device torch';
   const spokenText = ok
-    ? `Certainly, Sir. I have ${actionText} for you.`
+    ? `${opener} I have ${actionText} for you.`
     : `Apologies, Sir. ${detail}`;
   return {
     spokenText,
-    chatMarkdown: ok ? `Certainly, Sir. I have **${actionText}** for you.` : `Apologies, Sir. ${detail}`,
+    chatMarkdown: ok ? `${opener} I have **${actionText}** for you.` : `Apologies, Sir. ${detail}`,
     bannerText: ok ? `Torch ${enabled ? 'ON' : 'OFF'} — ${detail}` : detail,
   };
 }
@@ -157,11 +176,12 @@ export function buildJarvisMicroTaskReply(
   goal: string,
   steps: Array<{ label: string; ok: boolean; summary: string; linkUrl?: string; linkLabel?: string }>,
 ): JarvisReplyBundle {
+  const opener = nextJarvisOpening();
   const succeeded = steps.filter((s) => s.ok).length;
   const header =
     succeeded === steps.length
-      ? `Certainly, Sir. I have completed all ${steps.length} steps for "${goal}":`
-      : `At your service, Sir. Completed ${succeeded} of ${steps.length} steps for "${goal}":`;
+      ? `${opener} I have completed all ${steps.length} steps for "${goal}":`
+      : `Completed ${succeeded} of ${steps.length} steps for "${goal}":`;
 
   const lines = steps.map((s, idx) => {
     const marker = s.ok ? 'Done' : 'Notice';
@@ -171,8 +191,8 @@ export function buildJarvisMicroTaskReply(
 
   const spokenText =
     succeeded === steps.length
-      ? `Certainly, Sir. All ${steps.length} steps are complete: ${steps.map((s) => s.label).join(', ')}.`
-      : `Completed ${succeeded} of ${steps.length} steps, Sir. ${steps[0]?.summary || ''}`;
+      ? `${opener} All ${steps.length} steps are complete: ${steps.map((s) => s.label).join(', ')}.`
+      : `Completed ${succeeded} of ${steps.length} steps. ${steps[0]?.summary || ''}`;
 
   return {
     spokenText,

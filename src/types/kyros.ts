@@ -345,12 +345,52 @@ export interface HermesStatus {
   };
 }
 
+export type TtsProviderId = 'elevenlabs' | 'gemini' | 'device';
+
+export type GeminiTtsVoiceName = 'Puck' | 'Charon' | 'Kore' | 'Fenrir' | 'Zephyr';
+
+export type VoiceLifecycleState =
+  | 'IDLE'
+  | 'LISTENING'
+  | 'TRANSCRIBING'
+  | 'THINKING'
+  | 'EXECUTING'
+  | 'RESPONDING'
+  | 'SPEAKING';
+
+export interface TtsStatusSnapshot {
+  elevenlabs: {
+    configured: boolean;
+    model: string;
+    defaultVoiceId: string;
+  };
+  gemini: {
+    configured: boolean;
+    defaultModel: string;
+    defaultVoice: GeminiTtsVoiceName;
+    voices: GeminiTtsVoiceName[];
+  };
+  activeDefault: TtsProviderId;
+}
+
+export interface TtsPlaybackStatus {
+  provider: TtsProviderId;
+  state: 'idle' | 'fetching' | 'playing' | 'fallback' | 'error';
+  message: string;
+  updatedAt: number;
+}
+
 export interface VoiceSettings {
   ttsEnabled: boolean;
   wakeWordEnabled: boolean;
   micHardDisabled?: boolean;
   language: 'en-IN' | 'en-US' | 'hi-IN';
   speechRate: number;
+  ttsProvider?: TtsProviderId;
+  elevenLabsVoiceId?: string;
+  geminiTtsVoice?: GeminiTtsVoiceName;
+  geminiTtsModel?: string;
+  ttsFallbackToDevice?: boolean;
 }
 
 export interface Needle3Settings {
