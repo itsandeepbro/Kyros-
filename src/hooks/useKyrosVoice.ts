@@ -68,7 +68,7 @@ function getAudioContextConstructor(): typeof AudioContext | undefined {
 
 function hasMicCaptureSupport(): boolean {
   if (typeof navigator === 'undefined') return false;
-  return Boolean(navigator.mediaDevices?.getUserMedia && getAudioContextConstructor());
+  return Boolean(typeof navigator.mediaDevices?.getUserMedia === 'function' && getAudioContextConstructor());
 }
 
 const SPEECH_RMS_THRESHOLD = 0.018;

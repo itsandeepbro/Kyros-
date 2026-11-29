@@ -720,10 +720,13 @@ test('whisperEngine resamples PCM, encodes valid 16kHz mono WAV, cleans hallucin
   assert.equal(seed.settings.voice.whisperModelId, WHISPER_BASE_MODEL_ID);
 
   // WhisperBaseClient falls back cleanly to /api/stt/transcribe when Worker is unavailable
-  let capturedBody: { wavBase64?: string; modelId?: string } | null = null;
+  const capturedBody: { wavBase64?: string; modelId?: string } = {};
   const client = new WhisperBaseClient({
     fetchImpl: (async (_url, init) => {
-      capturedBody = JSON.parse(String(init?.body || '{}')) as { wavBase64?: string; modelId?: string };
+      Object.assign(
+        capturedBody,
+        JSON.parse(String(init?.body || '{}')) as { wavBase64?: string; modelId?: string },
+      );
       return new Response(
         JSON.stringify({
           text: 'Open YouTube [Music]',
@@ -739,6 +742,6 @@ test('whisperEngine resamples PCM, encodes valid 16kHz mono WAV, cleans hallucin
   assert.equal(result.text, 'Open YouTube');
   assert.equal(result.backend, 'server');
   assert.equal(result.modelId, WHISPER_BASE_MODEL_ID);
-  assert.ok(capturedBody?.wavBase64 && capturedBody.wavBase64.length > 40);
+  assert.ok(capturedBody.wavBase64 && capturedBody.wavBase64.length > 40);
   client.dispose();
 });
