@@ -485,6 +485,8 @@ export function createInitialSeedState(now: Date = new Date()): PersistedAppStat
       micHardDisabled: false,
       language: 'en-IN',
       speechRate: 1.0,
+      sttProvider: 'whisper-base',
+      whisperModelId: 'onnx-community/whisper-base',
       ttsProvider: 'elevenlabs',
       elevenLabsVoiceId: 'JBFqnCBsd6RMkjVDRZzb',
       geminiTtsVoice: 'Kore',

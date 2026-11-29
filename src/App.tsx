@@ -2751,7 +2751,7 @@ export default function App() {
                 conversations={state.conversations}
                 activeConversationId={activeConversationId}
                 providers={state.settings.providers}
-                coreState={voice.listening ? 'listening' : coreState}
+                coreState={voice.listening ? 'listening' : voice.transcribing ? 'thinking' : coreState}
                 geminiConfigured={Boolean(envStatus?.gemini.configured)}
                 openaiConfigured={Boolean(envStatus?.openai.configured)}
                 isGenerating={coreState === 'thinking'}
@@ -4009,6 +4009,7 @@ export default function App() {
                     hermesStatus={hermesStatus}
                     ttsStatus={ttsStatus}
                     ttsPlaybackStatus={ttsPlaybackStatus}
+                    whisperStatus={voice.whisperStatus}
                     accessibilityEnabled={accessibilityEnabled}
                     onUpdateApiKeys={handleUpdateApiKeys}
                     onReplaceApiKeys={handleReplaceApiKeys}
@@ -4073,6 +4074,7 @@ export default function App() {
                       speakText('All KYROS systems are nominal. Your voice engine is online and ready.');
                     }}
                     onRefreshTtsStatus={refreshTtsStatus}
+                    onPreloadWhisper={() => void voice.preloadWhisper()}
                     onRequestAccessibility={() => void handleRequestAccessibility()}
                     onExportBackup={() => {
                       triggerJsonDownload(`kyros-backup-${getTodayIso()}.json`, serializeBackup(state, apiKeys));

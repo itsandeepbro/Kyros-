@@ -69,7 +69,11 @@ const __dirname = path.dirname(__filename);
 const app = express();
 const PORT = Number(process.env.PORT || 3000);
 
-app.use(express.json({ limit: '2mb' }));
+const defaultJsonParser = express.json({ limit: '2mb' });
+app.use((req, res, next) => {
+  if (req.path === '/api/stt/transcribe') return next();
+  return defaultJsonParser(req, res, next);
+});
 
 // --- Security: Safe Outbound URL Validation ---
 // Allows local Ollama/Hermes endpoints (localhost/127.0.0.1) and HTTPS external APIs,
@@ -504,6 +508,132 @@ app.post('/api/tts/speak', async (req, res) => {
           : msg.slice(0, 220),
       code: isUnsupported ? 'GEMINI_TTS_UNAVAILABLE' : undefined,
     });
+  }
+});
+
+// --- API: Whisper Base Server STT Status & Fallback Transcription ---
+const ALLOWED_WHISPER_MODELS = new Set(['onnx-community/whisper-base', 'Xenova/whisper-base']);
+const DEFAULT_WHISPER_MODEL = 'onnx-community/whisper-base';
+let serverWhisperModelId = DEFAULT_WHISPER_MODEL;
+let serverWhisperPipe: ((audio: Float32Array, opts?: Record<string, unknown>) => Promise<unknown>) | null = null;
+let serverWhisperPromise: Promise<(audio: Float32Array, opts?: Record<string, unknown>) => Promise<unknown>> | null =
+  null;
+
+async function getServerWhisperPipeline(modelId: string) {
+  if (serverWhisperPipe && serverWhisperModelId === modelId) {
+    return serverWhisperPipe;
+  }
+  if (serverWhisperPromise && serverWhisperModelId === modelId) {
+    return serverWhisperPromise;
+  }
+  serverWhisperModelId = modelId;
+  serverWhisperPromise = (async () => {
+    const { env, pipeline } = await import('@huggingface/transformers');
+    env.allowLocalModels = false;
+    const pipe = await pipeline('automatic-speech-recognition', modelId, {
+      dtype: 'q8',
+    });
+    const callable = pipe as unknown as (audio: Float32Array, opts?: Record<string, unknown>) => Promise<unknown>;
+    serverWhisperPipe = callable;
+    return callable;
+  })();
+  try {
+    return await serverWhisperPromise;
+  } catch (err) {
+    serverWhisperPromise = null;
+    serverWhisperPipe = null;
+    throw err;
+  }
+}
+
+function decodeWav16kBase64ToFloat32(wavBase64: string): Float32Array {
+  const buf = Buffer.from(wavBase64, 'base64');
+  if (buf.length < 44 || buf.toString('ascii', 0, 4) !== 'RIFF' || buf.toString('ascii', 8, 12) !== 'WAVE') {
+    throw new Error('Invalid WAV audio header.');
+  }
+  // Locate 'data' chunk safely (handles standard 44-byte and extended headers)
+  let dataOffset = 12;
+  let dataBytes = 0;
+  while (dataOffset + 8 <= buf.length) {
+    const chunkId = buf.toString('ascii', dataOffset, dataOffset + 4);
+    const chunkSize = buf.readUInt32LE(dataOffset + 4);
+    if (chunkId === 'data') {
+      dataOffset += 8;
+      dataBytes = Math.min(chunkSize, buf.length - dataOffset);
+      break;
+    }
+    dataOffset += 8 + chunkSize;
+  }
+  if (dataBytes <= 0) {
+    throw new Error('WAV audio contains no PCM samples.');
+  }
+  const maxSamples = 16000 * 60; // 60s upper bound
+  const sampleCount = Math.min(maxSamples, Math.floor(dataBytes / 2));
+  const out = new Float32Array(sampleCount);
+  for (let i = 0; i < sampleCount; i++) {
+    out[i] = buf.readInt16LE(dataOffset + i * 2) / 32768;
+  }
+  return out;
+}
+
+app.get('/api/stt/status', (_req, res) => {
+  res.json({
+    ready: Boolean(serverWhisperPipe),
+    loading: Boolean(serverWhisperPromise && !serverWhisperPipe),
+    model: serverWhisperModelId,
+    allowedModels: Array.from(ALLOWED_WHISPER_MODELS),
+    dtype: 'q8',
+    backend: 'server',
+  });
+});
+
+app.post('/api/stt/transcribe', express.json({ limit: '4mb' }), async (req, res) => {
+  const body = (req.body || {}) as {
+    wavBase64?: unknown;
+    language?: unknown;
+    modelId?: unknown;
+  };
+
+  if (typeof body.wavBase64 !== 'string' || body.wavBase64.length === 0 || body.wavBase64.length > 3_500_000) {
+    return res.status(400).json({ error: 'Valid wavBase64 audio payload (<= 3.5MB) is required.' });
+  }
+
+  const requestedModel = typeof body.modelId === 'string' ? body.modelId.trim() : DEFAULT_WHISPER_MODEL;
+  const modelId = ALLOWED_WHISPER_MODELS.has(requestedModel) ? requestedModel : DEFAULT_WHISPER_MODEL;
+  const language =
+    body.language === 'english' || body.language === 'hindi' ? body.language : undefined;
+
+  let audioFloat32: Float32Array;
+  try {
+    audioFloat32 = decodeWav16kBase64ToFloat32(body.wavBase64);
+  } catch (err) {
+    return res.status(400).json({
+      error: err instanceof Error ? err.message : 'Unable to decode WAV audio payload.',
+    });
+  }
+
+  if (audioFloat32.length < 1600) {
+    return res.json({ text: '', model: modelId, backend: 'server' });
+  }
+
+  try {
+    const pipe = await withTimeoutRace(getServerWhisperPipeline(modelId), 45000);
+    const result = await withTimeoutRace(
+      pipe(audioFloat32, {
+        ...(language ? { language } : {}),
+        task: 'transcribe',
+        chunk_length_s: 20,
+        stride_length_s: 4,
+      }),
+      45000,
+    );
+    const text = Array.isArray(result)
+      ? result.map((item: { text?: string }) => item?.text || '').join(' ').trim()
+      : (result as { text?: string })?.text?.trim() || '';
+    return res.json({ text, model: modelId, backend: 'server' });
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : 'Whisper Base server transcription failed.';
+    return res.status(502).json({ error: msg.slice(0, 220) });
   }
 });
 

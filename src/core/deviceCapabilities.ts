@@ -99,6 +99,9 @@ export function inspectDeviceCapabilities(bridgeConnected: boolean): DeviceCapab
         (window as Window & { webkitSpeechRecognition?: unknown }).webkitSpeechRecognition,
     );
 
+  const hasMicCapture =
+    typeof navigator !== 'undefined' && Boolean(navigator.mediaDevices?.getUserMedia);
+
   const hasSpeechSynth = typeof window !== 'undefined' && 'speechSynthesis' in window;
   const hasClipboard = typeof navigator !== 'undefined' && Boolean(navigator.clipboard);
   const hasNotifications = typeof window !== 'undefined' && 'Notification' in window;
@@ -126,14 +129,16 @@ export function inspectDeviceCapabilities(bridgeConnected: boolean): DeviceCapab
     },
     {
       id: 'cap-voice-in',
-      name: 'Push-to-Talk Voice Input',
-      description: 'Speech-to-text recognition for English and Hindi/Hinglish commands.',
-      availability: hasSpeechRec ? 'Available' : 'Unsupported',
+      name: 'Whisper Base & Voice Input',
+      description: 'On-device Whisper Base (onnx-community/whisper-base) + optional Web Speech recognition.',
+      availability: hasMicCapture || hasSpeechRec ? 'Available' : 'Unsupported',
       riskLevel: 'T1',
       scope: 'Browser API',
-      detail: hasSpeechRec
-        ? 'Web Speech API available (push-to-talk only; no fake always-on wake word).'
-        : 'SpeechRecognition is not exposed by this browser engine. Text input remains available.',
+      detail: hasMicCapture
+        ? 'Microphone capture + Whisper Base (multilingual English/Hindi/Hinglish) ready.'
+        : hasSpeechRec
+          ? 'Web Speech API available (push-to-talk).'
+          : 'Microphone audio capture is not exposed in this runtime. Text input remains available.',
     },
     {
       id: 'cap-tts',

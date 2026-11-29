@@ -13,15 +13,16 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
 
       - name: Setup Node.js 22
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v6
         with:
           node-version: '22'
+          package-manager-cache: false
 
       - name: Setup Java 21 (Temurin)
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: 'temurin'
           java-version: '21'
@@ -55,7 +56,7 @@ jobs:
           echo "Detected KYROS version: v${VERSION}"
 
       - name: Upload versioned KYROS Debug APK
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: kyros-v${{ steps.version.outputs.version }}-debug-apk
           path: android/app/build/outputs/apk/debug/app-debug.apk

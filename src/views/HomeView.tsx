@@ -132,7 +132,11 @@ export const HomeView: React.FC<HomeViewProps> = ({
   const doneHrs = (todaySummary.doneMinutes / 60).toFixed(1);
   const targetHrs = (todaySummary.targetMinutes / 60).toFixed(1);
 
-  const effectiveCoreState: KyrosCoreState = voice.listening ? 'listening' : coreState;
+  const effectiveCoreState: KyrosCoreState = voice.listening
+    ? 'listening'
+    : voice.transcribing
+      ? 'thinking'
+      : coreState;
 
   const activeModelName =
     providers.activeProvider === 'gemini'
@@ -205,7 +209,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
                         : 'bg-cyan-400'
                 }`}
               />
-              {getCoreStateBadge(effectiveCoreState)}
+              {voice.transcribing ? 'KYROS • TRANSCRIBING' : getCoreStateBadge(effectiveCoreState)}
             </span>
 
             <div className="flex flex-wrap items-center gap-1.5 relative">
@@ -322,11 +326,13 @@ export const HomeView: React.FC<HomeViewProps> = ({
                 <span className="ml-2 text-[11px] font-mono-tabular text-slate-400">
                   {voice.listening
                     ? 'LIVE MIC'
-                    : effectiveCoreState === 'speaking'
-                      ? 'VOICE STREAM'
-                      : effectiveCoreState === 'thinking'
-                        ? 'ROUTING'
-                        : 'READY'}
+                    : voice.transcribing
+                      ? 'WHISPER BASE'
+                      : effectiveCoreState === 'speaking'
+                        ? 'VOICE STREAM'
+                        : effectiveCoreState === 'thinking'
+                          ? 'ROUTING'
+                          : 'READY'}
                 </span>
               </div>
 
@@ -336,13 +342,15 @@ export const HomeView: React.FC<HomeViewProps> = ({
                   data-testid="hud-live-transcript"
                   className="text-xs leading-relaxed text-slate-200 line-clamp-2"
                 >
-                  {voice.liveTranscript
-                    ? `“${voice.liveTranscript}”`
-                    : voice.errorMessage
-                      ? voice.errorMessage
-                      : voiceSettings.wakeWordEnabled
-                        ? 'Listening for "Kyros" — say "Kyros, check battery" or "Kyros, open Study".'
-                        : 'Tap-to-Talk or enable Wake Word: Kyros for hands-free voice commands.'}
+                  {voice.transcribing
+                    ? 'Transcribing speech with Whisper Base (q8)...'
+                    : voice.liveTranscript
+                      ? `“${voice.liveTranscript}”`
+                      : voice.errorMessage
+                        ? voice.errorMessage
+                        : voiceSettings.wakeWordEnabled
+                          ? 'Listening for "Kyros" — say "Kyros, check battery" or "Kyros, open Study".'
+                          : 'Tap-to-Talk (Whisper Base) or enable Wake Word: Kyros for hands-free voice commands.'}
                 </p>
               </div>
 
@@ -411,6 +419,13 @@ export const HomeView: React.FC<HomeViewProps> = ({
                 <span aria-hidden="true">·</span>
                 <span>
                   Revisions due: <strong className="text-cyan-300 font-mono-tabular">{dueRevisions.length}</strong>
+                </span>
+                <span aria-hidden="true">·</span>
+                <span>
+                  STT:{' '}
+                  <strong className="text-cyan-300">
+                    {voiceSettings.sttProvider === 'browser' ? 'Web Speech' : 'Whisper Base'}
+                  </strong>
                 </span>
               </div>
             </div>

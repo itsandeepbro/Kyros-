@@ -31,10 +31,12 @@ import type {
   AppSettings,
   GeminiTtsVoiceName,
   HermesStatus,
+  SttProviderId,
   StudyProfile,
   TtsPlaybackStatus,
   TtsProviderId,
   TtsStatusSnapshot,
+  WhisperModelStatus,
 } from '../types/kyros';
 
 interface SettingsViewProps {
@@ -45,6 +47,7 @@ interface SettingsViewProps {
   hermesStatus: HermesStatus;
   ttsStatus?: TtsStatusSnapshot | null;
   ttsPlaybackStatus?: TtsPlaybackStatus | null;
+  whisperStatus?: WhisperModelStatus | null;
   accessibilityEnabled?: boolean;
   onUpdateApiKeys: (patch: Partial<ApiKeyVault>) => void;
   onReplaceApiKeys: (keys: ApiKeyVault) => void;
@@ -59,6 +62,7 @@ interface SettingsViewProps {
   onTestArtemis?: () => void;
   onTestVoice?: () => void;
   onRefreshTtsStatus?: () => void;
+  onPreloadWhisper?: () => void;
   onRequestAccessibility?: () => void;
   onExportBackup: () => void;
   onImportBackup: (jsonText: string) => void;
@@ -106,6 +110,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   hermesStatus,
   ttsStatus = null,
   ttsPlaybackStatus = null,
+  whisperStatus = null,
   accessibilityEnabled = false,
   onUpdateApiKeys,
   onReplaceApiKeys,
@@ -120,6 +125,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   onTestArtemis,
   onTestVoice,
   onRefreshTtsStatus,
+  onPreloadWhisper,
   onRequestAccessibility,
   onExportBackup,
   onImportBackup,
@@ -875,7 +881,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
         <div className="kyros-panel rounded-2xl p-5 space-y-3" data-testid="settings-voice-section">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <h2 className="font-display text-base font-semibold text-white">Voice &amp; TTS Engine</h2>
+            <h2 className="font-display text-base font-semibold text-white">
+              Voice, Whisper STT &amp; TTS Engine
+            </h2>
             <div className="flex items-center gap-2">
               {onRefreshTtsStatus && (
                 <button
@@ -902,7 +910,22 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             </div>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+            <div>
+              <label htmlFor="set-stt-provider" className="block text-[11px] text-slate-400 mb-1">
+                STT Voice Recognition Engine
+              </label>
+              <select
+                id="set-stt-provider"
+                data-testid="set-stt-provider"
+                value={settings.voice.sttProvider || 'whisper-base'}
+                onChange={(e) => onUpdateVoice({ sttProvider: e.target.value as SttProviderId })}
+                className="w-full rounded-xl bg-slate-900 border border-slate-700/80 px-3 py-2 text-xs text-white"
+              >
+                <option value="whisper-base">Whisper Base (On-Device · Multilingual q8)</option>
+                <option value="browser">Browser Web Speech API (Legacy)</option>
+              </select>
+            </div>
             <div>
               <label htmlFor="set-tts-provider" className="block text-[11px] text-slate-400 mb-1">
                 TTS Voice Provider
@@ -937,6 +960,63 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               </select>
             </div>
           </div>
+
+          {(settings.voice.sttProvider || 'whisper-base') === 'whisper-base' && (
+            <div className="rounded-xl bg-slate-950/70 border border-cyan-500/20 p-3 space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="min-w-0">
+                  <div className="text-xs font-medium text-white flex items-center gap-2">
+                    <span>Whisper Base STT Model</span>
+                    <span
+                      data-testid="whisper-status-badge"
+                      className={`px-2 py-0.5 rounded-md text-[10px] font-mono-tabular uppercase border ${
+                        whisperStatus?.state === 'ready'
+                          ? 'bg-emerald-500/15 border-emerald-400/40 text-emerald-300'
+                          : whisperStatus?.state === 'loading' || whisperStatus?.state === 'transcribing'
+                            ? 'bg-amber-500/15 border-amber-400/40 text-amber-300'
+                            : whisperStatus?.state === 'error'
+                              ? 'bg-rose-500/15 border-rose-400/40 text-rose-300'
+                              : 'bg-cyan-500/10 border-cyan-400/30 text-cyan-200'
+                      }`}
+                    >
+                      {whisperStatus?.state || 'idle'}
+                      {whisperStatus?.backend ? ` · ${whisperStatus.backend}` : ''}
+                    </span>
+                  </div>
+                  <div className="text-[11px] text-slate-400 font-mono-tabular truncate mt-0.5">
+                    {settings.voice.whisperModelId || 'onnx-community/whisper-base'} ·{' '}
+                    {whisperStatus?.message || 'Loads quantized q8 weights on demand or preload'}
+                  </div>
+                </div>
+                {onPreloadWhisper && (
+                  <button
+                    type="button"
+                    data-testid="preload-whisper-btn"
+                    onClick={onPreloadWhisper}
+                    disabled={whisperStatus?.state === 'loading' || whisperStatus?.state === 'transcribing'}
+                    className="min-h-[32px] px-3 rounded-lg bg-cyan-500/15 border border-cyan-400/40 text-[11px] font-medium text-cyan-200 hover:bg-cyan-500/25 disabled:opacity-50 inline-flex items-center gap-1.5 cursor-pointer shrink-0"
+                  >
+                    {whisperStatus?.state === 'loading' ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <Download className="w-3.5 h-3.5" />
+                    )}
+                    <span>
+                      {whisperStatus?.state === 'ready' ? 'Whisper Ready' : 'Preload Whisper Base'}
+                    </span>
+                  </button>
+                )}
+              </div>
+              {whisperStatus?.state === 'loading' && (
+                <div className="h-1.5 w-full rounded-full bg-slate-900 overflow-hidden">
+                  <div
+                    className="h-full bg-gradient-to-r from-cyan-400 to-blue-500 transition-all duration-200"
+                    style={{ width: `${Math.max(8, whisperStatus.progress)}%` }}
+                  />
+                </div>
+              )}
+            </div>
+          )}
 
           {(settings.voice.ttsProvider || 'elevenlabs') === 'elevenlabs' && (
             <div className="space-y-2 pt-1">

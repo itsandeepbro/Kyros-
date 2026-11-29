@@ -15,6 +15,12 @@ export default defineConfig(() => {
     define: {
       __KYROS_APP_VERSION__: JSON.stringify(appVersion),
     },
+    optimizeDeps: {
+      exclude: ['@huggingface/transformers'],
+    },
+    worker: {
+      format: 'es',
+    },
     plugins: [
       react(),
       tailwindcss(),
@@ -66,7 +72,7 @@ export default defineConfig(() => {
         workbox: {
           maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
           globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],
-          globIgnores: ['**/assets/aistudio/**'],
+          globIgnores: ['**/assets/aistudio/**', '**/*.wasm'],
           navigateFallback: '/index.html',
           navigateFallbackDenylist: [/^\/api\//],
           cleanupOutdatedCaches: true,

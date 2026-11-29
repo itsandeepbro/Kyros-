@@ -347,7 +347,18 @@ export interface HermesStatus {
 
 export type TtsProviderId = 'elevenlabs' | 'gemini' | 'device';
 
+export type SttProviderId = 'whisper-base' | 'browser';
+
 export type GeminiTtsVoiceName = 'Puck' | 'Charon' | 'Kore' | 'Fenrir' | 'Zephyr';
+
+export interface WhisperModelStatus {
+  state: 'idle' | 'loading' | 'ready' | 'transcribing' | 'error';
+  progress: number;
+  modelId: string;
+  backend?: 'webgpu' | 'wasm' | 'server';
+  message: string;
+  updatedAt: number;
+}
 
 export type VoiceLifecycleState =
   | 'IDLE'
@@ -386,6 +397,8 @@ export interface VoiceSettings {
   micHardDisabled?: boolean;
   language: 'en-IN' | 'en-US' | 'hi-IN';
   speechRate: number;
+  sttProvider?: SttProviderId;
+  whisperModelId?: string;
   ttsProvider?: TtsProviderId;
   elevenLabsVoiceId?: string;
   geminiTtsVoice?: GeminiTtsVoiceName;

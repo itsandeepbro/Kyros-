@@ -682,6 +682,63 @@ test('Daily Life Agents parse Hinglish tasks, detect calendar conflicts, evaluat
   assert.equal(cmdBrief.intent, 'morning_briefing');
 });
 
+test('whisperEngine resamples PCM, encodes valid 16kHz mono WAV, cleans hallucinations, and falls back to server STT', async () => {
+  const {
+    WHISPER_BASE_MODEL_ID,
+    WhisperBaseClient,
+    cleanWhisperTranscript,
+    encodeWav16kMono,
+    mapVoiceLanguageToWhisper,
+    mergeFloat32Chunks,
+    resampleTo16kMono,
+  } = await import('./whisperEngine');
 
+  assert.equal(mapVoiceLanguageToWhisper('hi-IN'), 'hindi');
+  assert.equal(mapVoiceLanguageToWhisper('en-US'), 'english');
+  assert.equal(mapVoiceLanguageToWhisper('en-IN'), undefined);
 
+  // Merge & resample 48kHz -> 16kHz (factor of 3)
+  const merged = mergeFloat32Chunks([new Float32Array(2400).fill(0.25), new Float32Array(2400).fill(-0.25)]);
+  assert.equal(merged.length, 4800);
+  const resampled = resampleTo16kMono(merged, 48000, 16000);
+  assert.equal(resampled.length, 1600);
 
+  // Encode WAV header & PCM bytes (44 header + 1600*2 bytes)
+  const wav = encodeWav16kMono(resampled, 16000);
+  assert.equal(wav.length, 44 + 1600 * 2);
+  assert.equal(String.fromCharCode(wav[0], wav[1], wav[2], wav[3]), 'RIFF');
+  assert.equal(String.fromCharCode(wav[8], wav[9], wav[10], wav[11]), 'WAVE');
+
+  // Hallucination cleaner
+  assert.equal(cleanWhisperTranscript('[BLANK_AUDIO]'), '');
+  assert.equal(cleanWhisperTranscript('(Music)'), '');
+  assert.equal(cleanWhisperTranscript('  [Music]  open   youtube  '), 'open youtube');
+
+  // Seed default uses whisper-base
+  const seed = createInitialSeedState(new Date('2026-11-28T09:00:00Z'));
+  assert.equal(seed.settings.voice.sttProvider, 'whisper-base');
+  assert.equal(seed.settings.voice.whisperModelId, WHISPER_BASE_MODEL_ID);
+
+  // WhisperBaseClient falls back cleanly to /api/stt/transcribe when Worker is unavailable
+  let capturedBody: { wavBase64?: string; modelId?: string } | null = null;
+  const client = new WhisperBaseClient({
+    fetchImpl: (async (_url, init) => {
+      capturedBody = JSON.parse(String(init?.body || '{}')) as { wavBase64?: string; modelId?: string };
+      return new Response(
+        JSON.stringify({
+          text: 'Open YouTube [Music]',
+          model: WHISPER_BASE_MODEL_ID,
+          backend: 'server',
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    }) as typeof fetch,
+  });
+
+  const result = await client.transcribe(resampled, { language: 'en-IN' });
+  assert.equal(result.text, 'Open YouTube');
+  assert.equal(result.backend, 'server');
+  assert.equal(result.modelId, WHISPER_BASE_MODEL_ID);
+  assert.ok(capturedBody?.wavBase64 && capturedBody.wavBase64.length > 40);
+  client.dispose();
+});
