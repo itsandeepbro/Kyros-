@@ -1,13 +1,46 @@
-import React, { useState } from 'react';
-import { AlertTriangle, Calendar, CheckCircle2, Plus, RotateCcw, Trash2, Trophy } from 'lucide-react';
+import React, { useMemo, useState } from 'react';
+import {
+  Activity,
+  AlertTriangle,
+  BarChart3,
+  CalendarClock,
+  CheckCircle2,
+  ClipboardCheck,
+  Clock,
+  Info,
+  Plus,
+  Trash2,
+} from 'lucide-react';
 import {
   addDaysIso,
-  calculateSubjectCompletion,
+  buildDailyPerformanceMonitor,
   calculateTestStats,
+  evaluateExamReadiness,
+  getEvidenceBackedWeakTopics,
   getTodayIso,
   getUpcomingExams,
 } from '../../core/studyLogic';
-import type { ExamItem, MistakeEntry, MistakeType, StudyState, TestRecord } from '../../types/kyros';
+import type {
+  ExamItem,
+  MistakeEntry,
+  MistakeType,
+  StudyState,
+  TestRecord,
+} from '../../types/kyros';
+
+function formatHoursMinutes(totalMinutes: number): string {
+  const mins = Math.max(0, Math.round(totalMinutes));
+  if (mins === 0) return '0m';
+  const h = Math.floor(mins / 60);
+  const m = mins % 60;
+  if (h === 0) return `${m}m`;
+  if (m === 0) return `${h}h`;
+  return `${h}h ${m}m`;
+}
+
+// ============================================================
+// 1. TESTS, RESULTS & MISTAKES PANEL
+// ============================================================
 
 const MISTAKE_TYPES: MistakeType[] = [
   'Conceptual mistake',
@@ -19,449 +52,193 @@ const MISTAKE_TYPES: MistakeType[] = [
   'Presentation error',
 ];
 
-// --- G. MISTAKE NOTEBOOK ---
-interface MistakeNotebookProps {
+export interface StudyTestsPanelProps {
   study: StudyState;
+  onAddTest: (record: Omit<TestRecord, 'id'>) => void;
+  onDeleteTest: (id: string) => void;
   onAddMistake: (entry: Omit<MistakeEntry, 'id'>) => void;
   onMarkMistakeMastered: (id: string) => void;
   onRescheduleMistakeRetry: (id: string, nextDate: string) => void;
   onDeleteMistake: (id: string) => void;
 }
 
-export const StudyMistakesPanel: React.FC<MistakeNotebookProps> = ({
+export const StudyTestsPanel: React.FC<StudyTestsPanelProps> = ({
   study,
+  onAddTest,
+  onDeleteTest,
   onAddMistake,
   onMarkMistakeMastered,
   onRescheduleMistakeRetry,
   onDeleteMistake,
 }) => {
   const todayIso = getTodayIso();
-  const [questionTopic, setQuestionTopic] = useState('');
-  const [subjectId, setSubjectId] = useState(study.subjects[0]?.id || 'sub-maths');
-  const [mistakeType, setMistakeType] = useState<MistakeType>('Sign error');
-  const [correctMethod, setCorrectMethod] = useState('');
-  const [personalNotes, setPersonalNotes] = useState('');
-  const [filterStatus, setFilterStatus] = useState<'all' | 'pending' | 'mastered'>('all');
+  const stats = useMemo(() => calculateTestStats(study), [study]);
+  const weakTopics = useMemo(() => getEvidenceBackedWeakTopics(study), [study]);
 
-  const handleSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!questionTopic.trim() || !correctMethod.trim()) return;
-    onAddMistake({
-      questionTopic: questionTopic.trim(),
-      subjectId,
-      mistakeType,
-      correctMethod: correctMethod.trim(),
-      personalNotes: personalNotes.trim(),
-      date: todayIso,
-      retryDate: addDaysIso(todayIso, 2),
-      retryStatus: 'pending',
-      retryCount: 0,
-    });
-    setQuestionTopic('');
-    setCorrectMethod('');
-    setPersonalNotes('');
-  };
-
-  const filtered = study.mistakes.filter((m) =>
-    filterStatus === 'all' ? true : filterStatus === 'mastered' ? m.retryStatus === 'mastered' : m.retryStatus !== 'mastered',
-  );
-
-  return (
-    <div className="space-y-5">
-      <form onSubmit={handleSubmit} className="kyros-panel rounded-2xl p-4 space-y-3">
-        <div className="text-xs font-medium text-cyan-200">Log Mistake (Auto-Schedules Retry in +2 Days)</div>
-        <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5">
-          <div className="sm:col-span-6">
-            <label htmlFor="mistake-topic" className="sr-only">
-              Question or topic
-            </label>
-            <input
-              id="mistake-topic"
-              type="text"
-              required
-              value={questionTopic}
-              onChange={(e) => setQuestionTopic(e.target.value)}
-              placeholder="Question or topic where mistake happened"
-              className="w-full rounded-xl bg-slate-900 border border-slate-700/80 px-3 py-2 text-sm text-white"
-            />
-          </div>
-          <div className="sm:col-span-3">
-            <select
-              aria-label="Mistake subject"
-              value={subjectId}
-              onChange={(e) => setSubjectId(e.target.value)}
-              className="w-full rounded-xl bg-slate-900 border border-slate-700/80 px-2.5 py-2 text-xs text-white"
-            >
-              {study.subjects.map((s) => (
-                <option key={s.id} value={s.id}>
-                  {s.name}
-                </option>
-              ))}
-            </select>
-          </div>
-          <div className="sm:col-span-3">
-            <select
-              aria-label="Mistake type"
-              value={mistakeType}
-              onChange={(e) => setMistakeType(e.target.value as MistakeType)}
-              className="w-full rounded-xl bg-slate-900 border border-slate-700/80 px-2.5 py-2 text-xs text-white"
-            >
-              {MISTAKE_TYPES.map((mt) => (
-                <option key={mt} value={mt}>
-                  {mt}
-                </option>
-              ))}
-            </select>
-          </div>
-          <div className="sm:col-span-6">
-            <label htmlFor="mistake-method" className="sr-only">
-              Correct method
-            </label>
-            <input
-              id="mistake-method"
-              type="text"
-              required
-              value={correctMethod}
-              onChange={(e) => setCorrectMethod(e.target.value)}
-              placeholder="Correct method / formula to remember"
-              className="w-full rounded-xl bg-slate-900 border border-slate-700/80 px-3 py-2 text-xs text-white"
-            />
-          </div>
-          <div className="sm:col-span-4">
-            <input
-              type="text"
-              value={personalNotes}
-              onChange={(e) => setPersonalNotes(e.target.value)}
-              placeholder="Personal takeaway note (optional)"
-              aria-label="Personal notes"
-              className="w-full rounded-xl bg-slate-900 border border-slate-700/80 px-3 py-2 text-xs text-white"
-            />
-          </div>
-          <div className="sm:col-span-2">
-            <button
-              type="submit"
-              className="w-full min-h-[38px] rounded-xl bg-gradient-to-r from-cyan-500 to-indigo-500 text-slate-950 font-semibold text-xs inline-flex items-center justify-center gap-1 cursor-pointer"
-            >
-              <Plus className="w-3.5 h-3.5" />
-              <span>Log</span>
-            </button>
-          </div>
-        </div>
-      </form>
-
-      <div className="flex items-center gap-1.5">
-        {(['all', 'pending', 'mastered'] as const).map((status) => (
-          <button
-            key={status}
-            type="button"
-            onClick={() => setFilterStatus(status)}
-            className={`px-3 py-1.5 rounded-lg text-xs font-medium capitalize cursor-pointer ${
-              filterStatus === status
-                ? 'bg-cyan-500/20 text-cyan-200 border border-cyan-400/40'
-                : 'bg-slate-900/70 text-slate-400 border border-slate-800'
-            }`}
-          >
-            {status}
-          </button>
-        ))}
-      </div>
-
-      <div className="space-y-3">
-        {filtered.length === 0 ? (
-          <div className="kyros-panel rounded-2xl p-8 text-center text-sm text-slate-400">
-            No mistakes recorded in this filter.
-          </div>
-        ) : (
-          filtered.map((m) => {
-            const sub = study.subjects.find((s) => s.id === m.subjectId);
-            const mastered = m.retryStatus === 'mastered';
-            return (
-              <article key={m.id} className="kyros-panel rounded-2xl p-4 space-y-2.5">
-                <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-2">
-                  <div>
-                    <div className="text-xs text-slate-400">
-                      {sub?.name || 'Subject'} · <span className="text-amber-300">{m.mistakeType}</span> · Logged{' '}
-                      <span className="font-mono-tabular">{m.date}</span>
-                    </div>
-                    <h3 className="text-sm font-semibold text-white mt-0.5">{m.questionTopic}</h3>
-                  </div>
-                  <div className="flex items-center gap-2 shrink-0">
-                    {!mastered ? (
-                      <>
-                        <button
-                          type="button"
-                          onClick={() => onMarkMistakeMastered(m.id)}
-                          className="min-h-[34px] px-3 rounded-lg bg-emerald-500/15 border border-emerald-400/35 text-xs text-emerald-200 hover:bg-emerald-500/25 inline-flex items-center gap-1 cursor-pointer"
-                        >
-                          <CheckCircle2 className="w-3.5 h-3.5" />
-                          <span>Mastered</span>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => onRescheduleMistakeRetry(m.id, addDaysIso(todayIso, 3))}
-                          className="min-h-[34px] px-2.5 rounded-lg bg-slate-900 border border-slate-700 text-xs text-slate-300 inline-flex items-center gap-1 cursor-pointer"
-                        >
-                          <RotateCcw className="w-3 h-3" />
-                          <span>Retry +3d</span>
-                        </button>
-                      </>
-                    ) : (
-                      <span className="text-xs text-emerald-300 font-medium">Mastered</span>
-                    )}
-                    <button
-                      type="button"
-                      onClick={() => onDeleteMistake(m.id)}
-                      aria-label={`Delete mistake ${m.questionTopic}`}
-                      className="p-1.5 rounded-lg text-slate-500 hover:text-rose-400 cursor-pointer"
-                    >
-                      <Trash2 className="w-4 h-4" />
-                    </button>
-                  </div>
-                </div>
-
-                <div className="rounded-xl bg-slate-950/70 border border-slate-800/80 p-3 text-xs space-y-1">
-                  <div>
-                    <span className="text-cyan-300 font-medium">Correct Method: </span>
-                    <span className="text-slate-200">{m.correctMethod}</span>
-                  </div>
-                  {m.personalNotes && (
-                    <div className="text-slate-400">Note: {m.personalNotes}</div>
-                  )}
-                  {!mastered && (
-                    <div className="text-amber-300/90 font-mono-tabular pt-1">
-                      Scheduled retry: {m.retryDate}
-                    </div>
-                  )}
-                </div>
-              </article>
-            );
-          })
-        )}
-      </div>
-    </div>
-  );
-};
-
-// --- H. TESTS & ANALYTICS ---
-interface StudyAnalyticsProps {
-  study: StudyState;
-  onAddTest: (record: Omit<TestRecord, 'id'>) => void;
-  onDeleteTest: (id: string) => void;
-}
-
-export const StudyAnalyticsPanel: React.FC<StudyAnalyticsProps> = ({
-  study,
-  onAddTest,
-  onDeleteTest,
-}) => {
-  const todayIso = getTodayIso();
-  const [title, setTitle] = useState('');
-  const [subjectId, setSubjectId] = useState(study.subjects[0]?.id || 'sub-maths');
-  const [date, setDate] = useState(todayIso);
+  // Test form state
+  const [testTitle, setTestTitle] = useState('');
+  const [testSubjectId, setTestSubjectId] = useState(study.subjects[0]?.id || '');
+  const [testChapterId, setTestChapterId] = useState('');
+  const [testDate, setTestDate] = useState(todayIso);
+  const [testSource, setTestSource] = useState<'offline' | 'quiz'>('offline');
+  const [obtainedMarks, setObtainedMarks] = useState(34);
   const [maxMarks, setMaxMarks] = useState(40);
-  const [obtainedMarks, setObtainedMarks] = useState(32);
   const [totalQuestions, setTotalQuestions] = useState(20);
-  const [correctAnswers, setCorrectAnswers] = useState(16);
-  const [timeTakenMinutes, setTimeTakenMinutes] = useState(60);
+  const [correctAnswers, setCorrectAnswers] = useState(17);
+  const [timeTaken, setTimeTaken] = useState(45);
   const [mistakeNotes, setMistakeNotes] = useState('');
 
-  const stats = calculateTestStats(study);
+  // Mistake form state
+  const [mTopic, setMTopic] = useState('');
+  const [mSubjectId, setMSubjectId] = useState(study.subjects[0]?.id || '');
+  const [mChapterId, setMChapterId] = useState('');
+  const [mType, setMType] = useState<MistakeType>('Conceptual mistake');
+  const [mCorrectMethod, setMCorrectMethod] = useState('');
+  const [mNotes, setMNotes] = useState('');
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const testSubjectChapters = useMemo(
+    () => study.chapters.filter((c) => c.subjectId === testSubjectId),
+    [study.chapters, testSubjectId],
+  );
+  const mistakeSubjectChapters = useMemo(
+    () => study.chapters.filter((c) => c.subjectId === mSubjectId),
+    [study.chapters, mSubjectId],
+  );
+
+  const handleAddTestSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!title.trim() || maxMarks <= 0) return;
+    if (!testTitle.trim() || !testSubjectId || maxMarks <= 0) return;
     onAddTest({
-      title: title.trim(),
-      date,
-      subjectId,
-      chapterIds: [],
-      maxMarks: Math.max(1, maxMarks),
-      obtainedMarks: Math.max(0, Math.min(maxMarks, obtainedMarks)),
-      timeTakenMinutes: Math.max(1, timeTakenMinutes),
-      totalQuestions: Math.max(1, totalQuestions),
-      correctAnswers: Math.max(0, Math.min(totalQuestions, correctAnswers)),
+      title: testTitle.trim(),
+      date: testDate,
+      subjectId: testSubjectId,
+      chapterIds: testChapterId ? [testChapterId] : [],
+      source: testSource,
+      maxMarks: Math.max(1, Number(maxMarks)),
+      obtainedMarks: Math.max(0, Math.min(Number(maxMarks), Number(obtainedMarks))),
+      timeTakenMinutes: Math.max(1, Number(timeTaken) || 30),
+      totalQuestions: Math.max(1, Number(totalQuestions) || 10),
+      correctAnswers: Math.max(0, Math.min(Number(totalQuestions) || 10, Number(correctAnswers))),
       mistakeNotes: mistakeNotes.trim(),
     });
-    setTitle('');
+    setTestTitle('');
     setMistakeNotes('');
   };
 
-  // Real SVG trend polyline from recorded tests only
-  const sortedTests = [...study.tests].sort((a, b) => a.date.localeCompare(b.date));
+  const handleAddMistakeSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!mTopic.trim() || !mSubjectId) return;
+    onAddMistake({
+      questionTopic: mTopic.trim(),
+      subjectId: mSubjectId,
+      chapterId: mChapterId || undefined,
+      mistakeType: mType,
+      correctMethod: mCorrectMethod.trim() || 'Review NCERT derivation & worked example',
+      personalNotes: mNotes.trim(),
+      date: todayIso,
+      retryDate: addDaysIso(todayIso, 3),
+      retryStatus: 'pending',
+      retryCount: 0,
+    });
+    setMTopic('');
+    setMCorrectMethod('');
+    setMNotes('');
+  };
+
+  const sortedTests = useMemo(
+    () => [...study.tests].sort((a, b) => a.date.localeCompare(b.date)),
+    [study.tests],
+  );
 
   return (
-    <div className="space-y-5">
-      {/* Real KPI Summary */}
-      <div className="grid grid-cols-3 gap-3">
-        <div className="kyros-panel rounded-2xl p-4">
-          <div className="text-xs text-slate-400">Tests Recorded</div>
-          <div className="font-mono-tabular text-2xl font-semibold text-white mt-1">{stats.totalTests}</div>
-        </div>
-        <div className="kyros-panel rounded-2xl p-4">
-          <div className="text-xs text-slate-400">Average Score</div>
-          <div className="font-mono-tabular text-2xl font-semibold text-cyan-300 mt-1">
-            {stats.totalTests > 0 ? `${stats.averagePercentage}%` : '—'}
+    <div className="space-y-5" data-testid="study-tests-panel">
+      {/* Honest KPI Row */}
+      <section className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+        <div className="kyros-panel p-4">
+          <div className="text-[11px] font-mono-tabular uppercase tracking-wider text-[#91A3B8]">
+            Recorded Tests
+          </div>
+          <div className="mt-1.5 font-mono-tabular text-2xl font-bold text-[#F3F7FC]">
+            {stats.hasTests ? stats.totalTests : 'No test data yet'}
+          </div>
+          <div className="text-xs text-[#91A3B8] mt-1">
+            {stats.hasTests ? 'From verified offline & practice attempts' : 'Log your first test below'}
           </div>
         </div>
-        <div className="kyros-panel rounded-2xl p-4">
-          <div className="text-xs text-slate-400">Question Accuracy</div>
-          <div className="font-mono-tabular text-2xl font-semibold text-emerald-300 mt-1">
-            {stats.totalTests > 0 ? `${stats.averageAccuracy}%` : '—'}
+
+        <div className="kyros-panel p-4">
+          <div className="text-[11px] font-mono-tabular uppercase tracking-wider text-[#91A3B8]">
+            Average Score
+          </div>
+          <div className="mt-1.5 font-mono-tabular text-2xl font-bold text-[#20C8F5]">
+            {stats.averagePercentage !== null ? `${stats.averagePercentage}%` : '—'}
+          </div>
+          <div className="text-xs text-[#91A3B8] mt-1">
+            {stats.trendDelta !== null
+              ? `Latest change: ${stats.trendDelta >= 0 ? '+' : ''}${stats.trendDelta}%`
+              : 'Need ≥2 tests for attempt trend'}
           </div>
         </div>
+
+        <div className="kyros-panel p-4">
+          <div className="text-[11px] font-mono-tabular uppercase tracking-wider text-[#91A3B8]">
+            Evidence-Backed Weak Topics
+          </div>
+          <div className="mt-1.5 font-mono-tabular text-2xl font-bold text-amber-300">
+            {weakTopics.length}
+          </div>
+          <div className="text-xs text-[#91A3B8] mt-1">
+            Flagged only from mistakes, tests, or low self-rating
+          </div>
+        </div>
+      </section>
+
+      {/* Non-Shaming Grounded Note */}
+      <div className="px-3.5 py-2.5 rounded-xl bg-[#0D1B2D] border border-slate-800 text-xs text-[#91A3B8] flex items-center gap-2">
+        <Info className="w-4 h-4 text-[#20C8F5] shrink-0" />
+        <span>
+          Test results reflect specific attempts, not a permanent label. Map mistakes to chapters to turn errors into quick wins.
+        </span>
       </div>
 
-      {/* Record Real Test Form */}
-      <form onSubmit={handleSubmit} className="kyros-panel rounded-2xl p-4 space-y-3">
-        <div className="text-xs font-medium text-cyan-200">Record Real Test / Mock Assessment</div>
-        <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5">
-          <div className="sm:col-span-5">
-            <input
-              type="text"
-              required
-              value={title}
-              onChange={(e) => setTitle(e.target.value)}
-              placeholder="Test name (e.g. Maths Ch 4 Unit Test)"
-              aria-label="Test title"
-              className="w-full rounded-xl bg-slate-900 border border-slate-700/80 px-3 py-2 text-sm text-white"
-            />
-          </div>
-          <div className="sm:col-span-4">
-            <select
-              aria-label="Test subject"
-              value={subjectId}
-              onChange={(e) => setSubjectId(e.target.value)}
-              className="w-full rounded-xl bg-slate-900 border border-slate-700/80 px-2.5 py-2 text-xs text-white"
-            >
-              {study.subjects.map((s) => (
-                <option key={s.id} value={s.id}>
-                  {s.name}
-                </option>
-              ))}
-            </select>
-          </div>
-          <div className="sm:col-span-3">
-            <input
-              type="date"
-              value={date}
-              aria-label="Test date"
-              onChange={(e) => setDate(e.target.value)}
-              className="w-full rounded-xl bg-slate-900 border border-slate-700/80 px-2.5 py-2 text-xs text-white font-mono-tabular"
-            />
-          </div>
-
-          <div className="sm:col-span-2">
-            <label className="block text-[11px] text-slate-400 mb-1">Obtained</label>
-            <input
-              type="number"
-              min={0}
-              value={obtainedMarks}
-              onChange={(e) => setObtainedMarks(Number(e.target.value))}
-              className="w-full rounded-xl bg-slate-900 border border-slate-700/80 px-2.5 py-2 text-xs text-white font-mono-tabular"
-            />
-          </div>
-          <div className="sm:col-span-2">
-            <label className="block text-[11px] text-slate-400 mb-1">Max Marks</label>
-            <input
-              type="number"
-              min={1}
-              value={maxMarks}
-              onChange={(e) => setMaxMarks(Number(e.target.value))}
-              className="w-full rounded-xl bg-slate-900 border border-slate-700/80 px-2.5 py-2 text-xs text-white font-mono-tabular"
-            />
-          </div>
-          <div className="sm:col-span-2">
-            <label className="block text-[11px] text-slate-400 mb-1">Correct Qs</label>
-            <input
-              type="number"
-              min={0}
-              value={correctAnswers}
-              onChange={(e) => setCorrectAnswers(Number(e.target.value))}
-              className="w-full rounded-xl bg-slate-900 border border-slate-700/80 px-2.5 py-2 text-xs text-white font-mono-tabular"
-            />
-          </div>
-          <div className="sm:col-span-2">
-            <label className="block text-[11px] text-slate-400 mb-1">Total Qs</label>
-            <input
-              type="number"
-              min={1}
-              value={totalQuestions}
-              onChange={(e) => setTotalQuestions(Number(e.target.value))}
-              className="w-full rounded-xl bg-slate-900 border border-slate-700/80 px-2.5 py-2 text-xs text-white font-mono-tabular"
-            />
-          </div>
-          <div className="sm:col-span-2">
-            <label className="block text-[11px] text-slate-400 mb-1">Time (min)</label>
-            <input
-              type="number"
-              min={1}
-              value={timeTakenMinutes}
-              onChange={(e) => setTimeTakenMinutes(Number(e.target.value))}
-              className="w-full rounded-xl bg-slate-900 border border-slate-700/80 px-2.5 py-2 text-xs text-white font-mono-tabular"
-            />
-          </div>
-          <div className="sm:col-span-2 flex items-end">
-            <button
-              type="submit"
-              className="w-full min-h-[38px] rounded-xl bg-gradient-to-r from-cyan-500 to-indigo-500 text-slate-950 font-semibold text-xs cursor-pointer"
-            >
-              Save Test
-            </button>
-          </div>
-        </div>
-      </form>
-
-      {/* Honest Analytics Display */}
-      {sortedTests.length === 0 ? (
-        <div className="kyros-panel rounded-2xl p-8 text-center">
-          <Trophy className="w-8 h-8 text-slate-600 mx-auto mb-2" />
-          <p className="text-sm text-slate-200 font-medium">No test results recorded yet</p>
-          <p className="text-xs text-slate-400 mt-1 max-w-md mx-auto">
-            KYROS never fabricates test scores or performance curves. Log your first practice test above to unlock real accuracy and subject-wise trend graphs.
-          </p>
-        </div>
-      ) : (
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
-          <div className="lg:col-span-7 kyros-panel rounded-2xl p-4">
-            <h3 className="font-display text-sm font-semibold text-white mb-3">Score Trend (%)</h3>
-            <svg viewBox="0 0 420 150" className="w-full h-40">
+      {/* Real Attempt Trend Chart (only shown when >= 2 tests exist) */}
+      {sortedTests.length >= 2 && (
+        <section className="kyros-panel p-4 space-y-2.5">
+          <div className="text-sm font-semibold text-[#F3F7FC]">Score Trend Across Recorded Attempts</div>
+          <div className="overflow-x-auto">
+            <svg viewBox="0 0 560 150" className="w-full min-w-[320px] h-36">
               {[25, 50, 75, 100].map((yVal) => {
-                const y = 135 - (yVal / 100) * 115;
+                const y = 130 - yVal * 1.1;
                 return (
                   <g key={yVal}>
-                    <line x1="28" y1={y} x2="405" y2={y} stroke="rgba(148,163,184,0.12)" strokeDasharray="3 3" />
-                    <text x="4" y={y + 3} fill="#64748b" fontSize="9" fontFamily="monospace">
-                      {yVal}
+                    <line x1="36" y1={y} x2="544" y2={y} stroke="#1E293B" strokeDasharray="3 3" />
+                    <text x="6" y={y + 4} fill="#91A3B8" fontSize="10">
+                      {yVal}%
                     </text>
                   </g>
                 );
               })}
-              {sortedTests.length > 1 && (
-                <polyline
-                  fill="none"
-                  stroke="#22d3ee"
-                  strokeWidth="2.5"
-                  points={sortedTests
-                    .map((t, idx) => {
-                      const x = 35 + (idx / Math.max(1, sortedTests.length - 1)) * 360;
-                      const pct = (t.obtainedMarks / t.maxMarks) * 100;
-                      const y = 135 - (pct / 100) * 115;
-                      return `${x},${y}`;
-                    })
-                    .join(' ')}
-                />
-              )}
+              <polyline
+                fill="none"
+                stroke="#20C8F5"
+                strokeWidth="2.5"
+                points={sortedTests
+                  .map((t, idx) => {
+                    const x = 44 + (idx / Math.max(1, sortedTests.length - 1)) * 490;
+                    const pct = t.maxMarks > 0 ? (t.obtainedMarks / t.maxMarks) * 100 : 0;
+                    const y = 130 - pct * 1.1;
+                    return `${x},${y}`;
+                  })
+                  .join(' ')}
+              />
               {sortedTests.map((t, idx) => {
-                const x =
-                  sortedTests.length === 1
-                    ? 210
-                    : 35 + (idx / Math.max(1, sortedTests.length - 1)) * 360;
-                const pct = Math.round((t.obtainedMarks / t.maxMarks) * 100);
-                const y = 135 - (pct / 100) * 115;
+                const x = 44 + (idx / Math.max(1, sortedTests.length - 1)) * 490;
+                const pct = Math.round(t.maxMarks > 0 ? (t.obtainedMarks / t.maxMarks) * 100 : 0);
+                const y = 130 - pct * 1.1;
                 return (
                   <g key={t.id}>
-                    <circle cx={x} cy={y} r="4.5" fill="#22d3ee" />
-                    <text x={x} y={y - 8} textAnchor="middle" fill="#e2e8f0" fontSize="9" fontFamily="monospace">
+                    <circle cx={x} cy={y} r="4.5" fill="#20C8F5" />
+                    <text x={x} y={Math.max(14, y - 9)} textAnchor="middle" fill="#F3F7FC" fontSize="10">
                       {pct}%
                     </text>
                   </g>
@@ -469,83 +246,561 @@ export const StudyAnalyticsPanel: React.FC<StudyAnalyticsProps> = ({
               })}
             </svg>
           </div>
+        </section>
+      )}
 
-          <div className="lg:col-span-5 kyros-panel rounded-2xl p-4 space-y-3">
-            <h3 className="font-display text-sm font-semibold text-white">Subject Performance</h3>
-            {stats.subjectAverages.map((row) => (
-              <div key={row.subject.id} className="space-y-1">
-                <div className="flex items-center justify-between text-xs">
-                  <span className="text-slate-200">{row.subject.name}</span>
-                  <span className="font-mono-tabular text-cyan-300">
-                    {row.avgPercent}% ({row.count} {row.count === 1 ? 'test' : 'tests'})
-                  </span>
-                </div>
-                <div className="h-1.5 rounded-full bg-slate-800 overflow-hidden">
-                  <div className="h-full bg-cyan-400 rounded-full" style={{ width: `${row.avgPercent}%` }} />
-                </div>
-              </div>
+      {/* Record Test Result Form */}
+      <form onSubmit={handleAddTestSubmit} className="kyros-panel p-4 space-y-3" data-testid="log-test-form">
+        <div className="flex items-center gap-2 text-sm font-semibold text-[#F3F7FC]">
+          <ClipboardCheck className="w-4 h-4 text-[#20C8F5]" />
+          <span>Log Offline Test or Chapter Check</span>
+        </div>
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
+          <input
+            type="text"
+            value={testTitle}
+            onChange={(e) => setTestTitle(e.target.value)}
+            placeholder="Test title (e.g., Maths Unit Test 2)"
+            required
+            className="sm:col-span-2 min-h-[42px] px-3 rounded-xl bg-[#07111F] border border-slate-700 text-sm text-[#F3F7FC]"
+          />
+          <select
+            value={testSubjectId}
+            onChange={(e) => {
+              setTestSubjectId(e.target.value);
+              setTestChapterId('');
+            }}
+            className="min-h-[42px] px-3 rounded-xl bg-[#07111F] border border-slate-700 text-xs text-[#F3F7FC]"
+          >
+            {study.subjects.map((s) => (
+              <option key={s.id} value={s.id}>
+                {s.name}
+              </option>
             ))}
-          </div>
+          </select>
+          <select
+            value={testChapterId}
+            onChange={(e) => setTestChapterId(e.target.value)}
+            className="min-h-[42px] px-3 rounded-xl bg-[#07111F] border border-slate-700 text-xs text-[#F3F7FC]"
+          >
+            <option value="">All / General Chapters</option>
+            {testSubjectChapters.map((c) => (
+              <option key={c.id} value={c.id}>
+                {c.title}
+              </option>
+            ))}
+          </select>
+          <input
+            type="number"
+            min={0}
+            value={obtainedMarks}
+            onChange={(e) => setObtainedMarks(Number(e.target.value))}
+            aria-label="Obtained marks"
+            placeholder="Marks obtained"
+            className="min-h-[42px] px-3 rounded-xl bg-[#07111F] border border-slate-700 text-xs text-[#F3F7FC] font-mono-tabular"
+          />
+          <input
+            type="number"
+            min={1}
+            value={maxMarks}
+            onChange={(e) => setMaxMarks(Number(e.target.value))}
+            aria-label="Maximum marks"
+            placeholder="Max marks"
+            className="min-h-[42px] px-3 rounded-xl bg-[#07111F] border border-slate-700 text-xs text-[#F3F7FC] font-mono-tabular"
+          />
+          <input
+            type="date"
+            value={testDate}
+            onChange={(e) => setTestDate(e.target.value)}
+            className="min-h-[42px] px-3 rounded-xl bg-[#07111F] border border-slate-700 text-xs text-[#F3F7FC] font-mono-tabular"
+          />
+          <select
+            value={testSource}
+            onChange={(e) => setTestSource(e.target.value as 'offline' | 'quiz')}
+            className="min-h-[42px] px-3 rounded-xl bg-[#07111F] border border-slate-700 text-xs text-[#F3F7FC]"
+          >
+            <option value="offline">Offline / School Test</option>
+            <option value="quiz">Self-Check Quiz</option>
+          </select>
+          <input
+            type="number"
+            min={1}
+            value={totalQuestions}
+            onChange={(e) => setTotalQuestions(Number(e.target.value))}
+            aria-label="Total questions"
+            placeholder="Total Qs"
+            className="min-h-[42px] px-3 rounded-xl bg-[#07111F] border border-slate-700 text-xs text-[#F3F7FC] font-mono-tabular"
+          />
+          <input
+            type="number"
+            min={0}
+            value={correctAnswers}
+            onChange={(e) => setCorrectAnswers(Number(e.target.value))}
+            aria-label="Correct answers"
+            placeholder="Correct Qs"
+            className="min-h-[42px] px-3 rounded-xl bg-[#07111F] border border-slate-700 text-xs text-[#F3F7FC] font-mono-tabular"
+          />
+          <input
+            type="number"
+            min={5}
+            value={timeTaken}
+            onChange={(e) => setTimeTaken(Number(e.target.value))}
+            aria-label="Time taken in minutes"
+            placeholder="Minutes"
+            className="min-h-[42px] px-3 rounded-xl bg-[#07111F] border border-slate-700 text-xs text-[#F3F7FC] font-mono-tabular"
+          />
+          <button
+            type="submit"
+            className="min-h-[42px] px-4 rounded-xl bg-[#20C8F5] text-[#07111F] text-xs font-semibold hover:brightness-110 cursor-pointer"
+          >
+            Save Test Result
+          </button>
+        </div>
+        <input
+          type="text"
+          value={mistakeNotes}
+          onChange={(e) => setMistakeNotes(e.target.value)}
+          placeholder="Notes on where marks were lost (optional)"
+          className="w-full min-h-[40px] px-3 rounded-xl bg-[#07111F] border border-slate-700 text-xs text-[#F3F7FC]"
+        />
+      </form>
 
-          <div className="lg:col-span-12 kyros-panel rounded-2xl divide-y divide-slate-800/80">
-            {sortedTests.map((t) => {
-              const sub = study.subjects.find((s) => s.id === t.subjectId);
-              const pct = Math.round((t.obtainedMarks / t.maxMarks) * 100);
-              const acc = Math.round((t.correctAnswers / t.totalQuestions) * 100);
+      {/* Recorded Tests List */}
+      {study.tests.length > 0 && (
+        <section className="kyros-panel p-4 space-y-2.5">
+          <div className="text-sm font-semibold text-[#F3F7FC]">Recorded Test History</div>
+          <div className="space-y-2">
+            {[...study.tests]
+              .sort((a, b) => b.date.localeCompare(a.date))
+              .map((t) => {
+                const sub = study.subjects.find((s) => s.id === t.subjectId);
+                const pct = t.maxMarks > 0 ? Math.round((t.obtainedMarks / t.maxMarks) * 100) : 0;
+                return (
+                  <div
+                    key={t.id}
+                    className="p-3 rounded-xl bg-[#07111F] border border-slate-800 flex flex-wrap items-center justify-between gap-2 text-xs"
+                  >
+                    <div>
+                      <div className="font-medium text-[#F3F7FC]">{t.title}</div>
+                      <div className="text-[11px] text-[#91A3B8] font-mono-tabular mt-0.5">
+                        {sub?.name} · {t.date} · {t.obtainedMarks}/{t.maxMarks} ({pct}%) · {t.timeTakenMinutes}m
+                      </div>
+                      {t.mistakeNotes && (
+                        <div className="text-[11px] text-amber-200/80 mt-0.5">{t.mistakeNotes}</div>
+                      )}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => onDeleteTest(t.id)}
+                      aria-label={`Delete test ${t.title}`}
+                      className="min-h-[34px] min-w-[34px] rounded-lg text-[#91A3B8] hover:text-rose-400 inline-flex items-center justify-center cursor-pointer"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                );
+              })}
+          </div>
+        </section>
+      )}
+
+      {/* Evidence-Backed Weak Topics & Mistake Notebook */}
+      <section className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+        <div className="kyros-panel p-4 space-y-3">
+          <div className="flex items-center gap-2 text-sm font-semibold text-[#F3F7FC]">
+            <AlertTriangle className="w-4 h-4 text-amber-300" />
+            <span>Weak Topics (Evidence-Backed)</span>
+          </div>
+          {weakTopics.length === 0 ? (
+            <div className="text-xs text-[#91A3B8]">
+              No weak topics flagged yet. Log test scores, mistakes, or low chapter confidence to surface targeted practice.
+            </div>
+          ) : (
+            <div className="space-y-2">
+              {weakTopics.map((w) => {
+                const sub = study.subjects.find((s) => s.id === w.subjectId);
+                return (
+                  <div key={w.id} className="p-3 rounded-xl bg-[#07111F] border border-amber-400/25 text-xs">
+                    <div className="font-medium text-[#F3F7FC]">
+                      {sub?.name}: {w.title}
+                    </div>
+                    <div className="text-[11px] text-amber-200/85 mt-1">{w.reasons.join(' · ')}</div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+
+        {/* Mistake Logger */}
+        <form onSubmit={handleAddMistakeSubmit} className="kyros-panel p-4 space-y-2.5">
+          <div className="text-sm font-semibold text-[#F3F7FC]">Log Mistake to Chapter</div>
+          <input
+            type="text"
+            value={mTopic}
+            onChange={(e) => setMTopic(e.target.value)}
+            placeholder="Question or concept where mistake occurred"
+            required
+            className="w-full min-h-[40px] px-3 rounded-xl bg-[#07111F] border border-slate-700 text-xs text-[#F3F7FC]"
+          />
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+            <select
+              value={mSubjectId}
+              onChange={(e) => {
+                setMSubjectId(e.target.value);
+                setMChapterId('');
+              }}
+              className="min-h-[40px] px-3 rounded-xl bg-[#07111F] border border-slate-700 text-xs text-[#F3F7FC]"
+            >
+              {study.subjects.map((s) => (
+                <option key={s.id} value={s.id}>
+                  {s.name}
+                </option>
+              ))}
+            </select>
+            <select
+              value={mChapterId}
+              onChange={(e) => setMChapterId(e.target.value)}
+              className="min-h-[40px] px-3 rounded-xl bg-[#07111F] border border-slate-700 text-xs text-[#F3F7FC]"
+            >
+              <option value="">Link Chapter (optional)</option>
+              {mistakeSubjectChapters.map((c) => (
+                <option key={c.id} value={c.id}>
+                  {c.title}
+                </option>
+              ))}
+            </select>
+          </div>
+          <select
+            value={mType}
+            onChange={(e) => setMType(e.target.value as MistakeType)}
+            className="w-full min-h-[40px] px-3 rounded-xl bg-[#07111F] border border-slate-700 text-xs text-[#F3F7FC]"
+          >
+            {MISTAKE_TYPES.map((mt) => (
+              <option key={mt} value={mt}>
+                {mt}
+              </option>
+            ))}
+          </select>
+          <input
+            type="text"
+            value={mCorrectMethod}
+            onChange={(e) => setMCorrectMethod(e.target.value)}
+            placeholder="Correct method / takeaway"
+            className="w-full min-h-[40px] px-3 rounded-xl bg-[#07111F] border border-slate-700 text-xs text-[#F3F7FC]"
+          />
+          <button
+            type="submit"
+            className="w-full min-h-[40px] rounded-xl bg-[#12243A] border border-[#20C8F5]/40 text-xs font-semibold text-[#20C8F5] hover:bg-[#20C8F5]/15 cursor-pointer"
+          >
+            Log Mistake (Schedules Retry in 3 Days)
+          </button>
+        </form>
+      </section>
+
+      {/* Active Mistakes List */}
+      {study.mistakes.length > 0 && (
+        <section className="kyros-panel p-4 space-y-2.5">
+          <div className="text-sm font-semibold text-[#F3F7FC]">Mistake Notebook ({study.mistakes.length})</div>
+          <div className="space-y-2">
+            {study.mistakes.map((m) => {
+              const sub = study.subjects.find((s) => s.id === m.subjectId);
+              const mastered = m.retryStatus === 'mastered';
               return (
-                <div key={t.id} className="p-3.5 flex items-center justify-between gap-3 text-xs">
+                <div
+                  key={m.id}
+                  className="p-3 rounded-xl bg-[#07111F] border border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs"
+                >
                   <div>
-                    <div className="text-sm font-medium text-white">{t.title}</div>
-                    <div className="text-slate-400 mt-0.5">
-                      {sub?.name} · {t.date} · {t.obtainedMarks}/{t.maxMarks} ({pct}%) · Accuracy {acc}% ·{' '}
-                      {t.timeTakenMinutes} min
+                    <div className="font-medium text-[#F3F7FC]">
+                      {m.questionTopic}{' '}
+                      <span className="text-[11px] text-[#91A3B8]">
+                        ({sub?.name} · {m.mistakeType})
+                      </span>
+                    </div>
+                    <div className="text-[11px] text-emerald-300/90 mt-0.5">Fix: {m.correctMethod}</div>
+                    <div className="text-[11px] text-[#91A3B8] font-mono-tabular mt-0.5">
+                      Retry due: {m.retryDate} · Status: {m.retryStatus}
                     </div>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => onDeleteTest(t.id)}
-                    aria-label={`Delete test ${t.title}`}
-                    className="p-1.5 rounded-lg text-slate-500 hover:text-rose-400 cursor-pointer"
-                  >
-                    <Trash2 className="w-4 h-4" />
-                  </button>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    {!mastered && (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => onMarkMistakeMastered(m.id)}
+                          className="min-h-[34px] px-2.5 rounded-lg bg-emerald-500/15 border border-emerald-400/35 text-emerald-200 inline-flex items-center gap-1 cursor-pointer"
+                        >
+                          <CheckCircle2 className="w-3.5 h-3.5" />
+                          <span>Mastered</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => onRescheduleMistakeRetry(m.id, addDaysIso(todayIso, 2))}
+                          className="min-h-[34px] px-2.5 rounded-lg bg-[#12243A] border border-slate-700 text-[#91A3B8] cursor-pointer"
+                        >
+                          +2d
+                        </button>
+                      </>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => onDeleteMistake(m.id)}
+                      aria-label="Delete mistake"
+                      className="min-h-[34px] min-w-[34px] rounded-lg text-[#91A3B8] hover:text-rose-400 inline-flex items-center justify-center cursor-pointer"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
                 </div>
               );
             })}
           </div>
-        </div>
+        </section>
       )}
     </div>
   );
 };
 
-// --- J. EXAM COUNTDOWN ---
-interface StudyExamsProps {
+// ============================================================
+// 2. DAILY PERFORMANCE MONITOR PANEL (VERIFIED RECORDED DATA ONLY)
+// ============================================================
+
+export interface StudyPerformanceMonitorPanelProps {
+  study: StudyState;
+  onStartTimer: () => void;
+}
+
+export const StudyPerformanceMonitorPanel: React.FC<StudyPerformanceMonitorPanelProps> = ({
+  study,
+  onStartTimer,
+}) => {
+  const todayIso = getTodayIso();
+  const report = useMemo(() => buildDailyPerformanceMonitor(study, todayIso), [study, todayIso]);
+
+  const maxDayMin = Math.max(30, ...report.last7Days.map((d) => Math.max(d.verifiedMinutes, d.plannedMinutes)));
+  const maxWeekMin = Math.max(60, ...report.last4Weeks.map((w) => w.verifiedMinutes));
+
+  return (
+    <div className="space-y-5" data-testid="study-performance-panel">
+      {/* Top Verified Metrics */}
+      <section className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+        <div className="kyros-panel p-4">
+          <div className="text-[11px] font-mono-tabular uppercase tracking-wider text-[#91A3B8]">
+            Today Verified
+          </div>
+          <div className="mt-1.5 font-mono-tabular text-2xl font-bold text-[#20C8F5]">
+            {report.hasSessions ? formatHoursMinutes(report.todayVerifiedMinutes) : 'No sessions'}
+          </div>
+          <div className="text-[11px] text-[#91A3B8] mt-1">
+            Planned today: {formatHoursMinutes(report.plannedMinutesToday)}
+          </div>
+        </div>
+
+        <div className="kyros-panel p-4">
+          <div className="text-[11px] font-mono-tabular uppercase tracking-wider text-[#91A3B8]">
+            Last 7 Days
+          </div>
+          <div className="mt-1.5 font-mono-tabular text-2xl font-bold text-[#F3F7FC]">
+            {report.hasSessions ? formatHoursMinutes(report.weekVerifiedMinutes) : '—'}
+          </div>
+          <div className="text-[11px] text-[#91A3B8] mt-1">Excludes paused time</div>
+        </div>
+
+        <div className="kyros-panel p-4">
+          <div className="text-[11px] font-mono-tabular uppercase tracking-wider text-[#91A3B8]">
+            Total Accumulated
+          </div>
+          <div className="mt-1.5 font-mono-tabular text-2xl font-bold text-emerald-300">
+            {report.hasSessions ? formatHoursMinutes(report.totalAccumulatedVerifiedMinutes) : '—'}
+          </div>
+          <div className="text-[11px] text-[#91A3B8] mt-1">
+            {report.completedSessionsCount} verified session(s)
+          </div>
+        </div>
+
+        <div className="kyros-panel p-4">
+          <div className="text-[11px] font-mono-tabular uppercase tracking-wider text-[#91A3B8]">
+            Tasks Today
+          </div>
+          <div className="mt-1.5 font-mono-tabular text-2xl font-bold text-[#F3F7FC]">
+            {report.plannedTasksToday > 0
+              ? `${report.completedTasksToday}/${report.plannedTasksToday}`
+              : 'None'}
+          </div>
+          <div className="text-[11px] text-[#91A3B8] mt-1">
+            Missed: {report.missedTasksTotal} · Rescheduled: {report.rescheduledTasksTotal}
+          </div>
+        </div>
+      </section>
+
+      {!report.hasSessions ? (
+        <section className="kyros-panel p-6 text-center space-y-3">
+          <Activity className="w-7 h-7 text-[#20C8F5] mx-auto" />
+          <div className="text-base font-semibold text-[#F3F7FC]">No study sessions recorded yet</div>
+          <p className="text-xs text-[#91A3B8] max-w-md mx-auto leading-relaxed">
+            Daily Performance Monitor shows only verified focus sessions from your Study Session Timer. Planned minutes are never counted as completed study time.
+          </p>
+          <button
+            type="button"
+            onClick={onStartTimer}
+            className="min-h-[42px] px-4 rounded-xl bg-[#20C8F5] text-[#07111F] text-xs font-semibold cursor-pointer"
+          >
+            Open Study Timer
+          </button>
+        </section>
+      ) : (
+        <>
+          {/* 7-Day Daily Trend (Verified vs Planned) */}
+          <section className="kyros-panel p-4 space-y-3">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2 text-sm font-semibold text-[#F3F7FC]">
+                <BarChart3 className="w-4 h-4 text-[#20C8F5]" />
+                <span>7-Day Verified Focus Trend</span>
+              </div>
+              <span className="text-[11px] text-[#91A3B8]">Cyan = Verified · Slate = Planned</span>
+            </div>
+            <div className="grid grid-cols-7 gap-2 items-end h-36 pt-4">
+              {report.last7Days.map((day) => {
+                const vH = Math.round((day.verifiedMinutes / maxDayMin) * 100);
+                const pH = Math.round((day.plannedMinutes / maxDayMin) * 100);
+                return (
+                  <div key={day.date} className="flex flex-col items-center gap-1.5 h-full justify-end">
+                    <div className="text-[10px] font-mono-tabular text-[#20C8F5]">
+                      {day.verifiedMinutes > 0 ? `${day.verifiedMinutes}m` : ''}
+                    </div>
+                    <div className="w-full flex items-end justify-center gap-1 h-24">
+                      <div
+                        className="w-3 rounded-t-md bg-slate-700/70"
+                        style={{ height: `${Math.max(day.plannedMinutes > 0 ? 6 : 0, pH)}%` }}
+                        title={`Planned: ${day.plannedMinutes}m`}
+                      />
+                      <div
+                        className="w-3 rounded-t-md bg-[#20C8F5]"
+                        style={{ height: `${Math.max(day.verifiedMinutes > 0 ? 6 : 0, vH)}%` }}
+                        title={`Verified: ${day.verifiedMinutes}m`}
+                      />
+                    </div>
+                    <div className="text-[11px] text-[#91A3B8] font-mono-tabular">{day.label}</div>
+                  </div>
+                );
+              })}
+            </div>
+          </section>
+
+          {/* Breakdown by Subject & Session Type + 4-Week Trend */}
+          <section className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+            <div className="kyros-panel p-4 space-y-2.5">
+              <div className="text-sm font-semibold text-[#F3F7FC]">By Subject</div>
+              {report.bySubject.length === 0 ? (
+                <div className="text-xs text-[#91A3B8]">No subject-linked sessions yet.</div>
+              ) : (
+                <div className="space-y-2">
+                  {report.bySubject.map((row) => {
+                    const pct = Math.round(
+                      (row.minutes / Math.max(1, report.totalAccumulatedVerifiedMinutes)) * 100,
+                    );
+                    return (
+                      <div key={row.subject.id} className="space-y-1">
+                        <div className="flex items-center justify-between text-xs">
+                          <span className="text-[#F3F7FC]">{row.subject.name}</span>
+                          <span className="font-mono-tabular text-[#91A3B8]">
+                            {formatHoursMinutes(row.minutes)} ({pct}%)
+                          </span>
+                        </div>
+                        <div className="h-1.5 rounded-full bg-[#07111F] overflow-hidden">
+                          <div className="h-full bg-[#20C8F5]" style={{ width: `${pct}%` }} />
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+
+            <div className="kyros-panel p-4 space-y-2.5">
+              <div className="text-sm font-semibold text-[#F3F7FC]">By Session Type</div>
+              <div className="space-y-2">
+                {report.bySessionType.map((row) => (
+                  <div
+                    key={row.type}
+                    className="flex items-center justify-between px-3 py-2 rounded-xl bg-[#07111F] border border-slate-800 text-xs"
+                  >
+                    <span className="text-[#F3F7FC]">{row.label}</span>
+                    <span className="font-mono-tabular text-[#20C8F5]">
+                      {formatHoursMinutes(row.minutes)}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            <div className="kyros-panel p-4 space-y-2.5">
+              <div className="text-sm font-semibold text-[#F3F7FC]">4-Week Trend</div>
+              <div className="space-y-2">
+                {report.last4Weeks.map((wk) => {
+                  const pct = Math.round((wk.verifiedMinutes / maxWeekMin) * 100);
+                  return (
+                    <div key={wk.label} className="space-y-1">
+                      <div className="flex items-center justify-between text-xs">
+                        <span className="text-[#91A3B8]">{wk.label}</span>
+                        <span className="font-mono-tabular text-[#F3F7FC]">
+                          {formatHoursMinutes(wk.verifiedMinutes)}
+                        </span>
+                      </div>
+                      <div className="h-1.5 rounded-full bg-[#07111F] overflow-hidden">
+                        <div className="h-full bg-[#987BFF]" style={{ width: `${pct}%` }} />
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          </section>
+        </>
+      )}
+    </div>
+  );
+};
+
+// ============================================================
+// 3. EXAM PLANNER & EXPLAINABLE READINESS PANEL
+// ============================================================
+
+export interface StudyExamsPanelProps {
   study: StudyState;
   onAddExam: (exam: Omit<ExamItem, 'id'>) => void;
   onDeleteExam: (id: string) => void;
 }
 
-export const StudyExamsPanel: React.FC<StudyExamsProps> = ({ study, onAddExam, onDeleteExam }) => {
+export const StudyExamsPanel: React.FC<StudyExamsPanelProps> = ({
+  study,
+  onAddExam,
+  onDeleteExam,
+}) => {
   const todayIso = getTodayIso();
+  const upcoming = useMemo(() => getUpcomingExams(study.exams, todayIso), [study.exams, todayIso]);
+
   const [name, setName] = useState('');
-  const [date, setDate] = useState(addDaysIso(todayIso, 14));
-  const [selectedSubjectIds, setSelectedSubjectIds] = useState<string[]>([study.subjects[0]?.id || 'sub-maths']);
+  const [date, setDate] = useState(study.profile.preBoardDate || addDaysIso(todayIso, 30));
   const [notes, setNotes] = useState('');
+  const [selectedSubjectIds, setSelectedSubjectIds] = useState<string[]>(
+    study.subjects.map((s) => s.id),
+  );
 
-  const upcoming = getUpcomingExams(study.exams, todayIso);
-
-  const toggleSub = (id: string) => {
-    setSelectedSubjectIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
+  const handleToggleSubject = (id: string) => {
+    setSelectedSubjectIds((prev) =>
+      prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id],
+    );
   };
 
-  const handleCreate = (e: React.FormEvent) => {
+  const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (!name.trim() || !date) return;
     onAddExam({
       name: name.trim(),
       date,
-      subjectIds: selectedSubjectIds.length ? selectedSubjectIds : study.subjects.map((s) => s.id),
+      subjectIds: selectedSubjectIds.length > 0 ? selectedSubjectIds : study.subjects.map((s) => s.id),
       notes: notes.trim(),
     });
     setName('');
@@ -553,142 +808,150 @@ export const StudyExamsPanel: React.FC<StudyExamsProps> = ({ study, onAddExam, o
   };
 
   return (
-    <div className="space-y-5">
-      <form onSubmit={handleCreate} className="kyros-panel rounded-2xl p-4 space-y-3">
-        <div className="text-xs font-medium text-cyan-200">Create Exam Countdown</div>
-        <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5">
-          <div className="sm:col-span-5">
-            <input
-              type="text"
-              required
-              value={name}
-              onChange={(e) => setName(e.target.value)}
-              placeholder="Exam name (e.g. Board Final Mathematics)"
-              aria-label="Exam name"
-              className="w-full rounded-xl bg-slate-900 border border-slate-700/80 px-3 py-2 text-sm text-white"
-            />
-          </div>
-          <div className="sm:col-span-3">
-            <input
-              type="date"
-              required
-              value={date}
-              aria-label="Exam date"
-              onChange={(e) => setDate(e.target.value)}
-              className="w-full rounded-xl bg-slate-900 border border-slate-700/80 px-2.5 py-2 text-xs text-white font-mono-tabular"
-            />
-          </div>
-          <div className="sm:col-span-4 flex gap-2">
-            <input
-              type="text"
-              value={notes}
-              onChange={(e) => setNotes(e.target.value)}
-              placeholder="Prep note (optional)"
-              aria-label="Exam notes"
-              className="flex-1 rounded-xl bg-slate-900 border border-slate-700/80 px-3 py-2 text-xs text-white"
-            />
-            <button
-              type="submit"
-              className="min-h-[38px] px-4 rounded-xl bg-gradient-to-r from-cyan-500 to-indigo-500 text-slate-950 font-semibold text-xs cursor-pointer shrink-0"
-            >
-              Add
-            </button>
-          </div>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-1.5 pt-1">
-          <span className="text-[11px] text-slate-400 mr-1">Subjects:</span>
-          {study.subjects.map((sub) => {
-            const active = selectedSubjectIds.includes(sub.id);
-            return (
-              <button
-                key={sub.id}
-                type="button"
-                onClick={() => toggleSub(sub.id)}
-                className={`px-2.5 py-1 rounded-lg text-xs border cursor-pointer ${
-                  active
-                    ? 'bg-violet-500/20 border-violet-400/45 text-violet-200'
-                    : 'bg-slate-900 border-slate-800 text-slate-400'
-                }`}
-              >
-                {sub.name}
-              </button>
-            );
-          })}
-        </div>
-      </form>
-
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+    <div className="space-y-5" data-testid="study-exams-panel">
+      {/* Upcoming Exams with Transparent Readiness Formula */}
+      <section className="space-y-3">
         {upcoming.length === 0 ? (
-          <div className="md:col-span-2 kyros-panel rounded-2xl p-8 text-center text-sm text-slate-400">
-            No upcoming exams scheduled.
+          <div className="kyros-panel p-6 text-center text-xs text-[#91A3B8]">
+            No upcoming exams scheduled. Add your pre-board or unit tests below.
           </div>
         ) : (
           upcoming.map((exam) => {
-            const linkedSubjects = study.subjects.filter((s) => exam.subjectIds.includes(s.id));
-            const readiness =
-              linkedSubjects.length > 0
-                ? Math.round(
-                    linkedSubjects.reduce(
-                      (acc, s) => acc + calculateSubjectCompletion(s.id, study.chapters),
-                      0,
-                    ) / linkedSubjects.length,
-                  )
-                : 0;
+            const readiness = evaluateExamReadiness(exam, study, todayIso);
             return (
-              <article key={exam.id} className="kyros-panel rounded-2xl p-5 flex flex-col justify-between gap-4">
-                <div className="flex items-start justify-between gap-3">
+              <article key={exam.id} className="kyros-panel p-4 space-y-3">
+                <div className="flex flex-wrap items-start justify-between gap-3">
                   <div>
-                    <div className="inline-flex items-center gap-1.5 text-xs text-violet-300 font-mono-tabular">
-                      <Calendar className="w-3.5 h-3.5" />
-                      <span>{exam.date}</span>
+                    <div className="flex items-center gap-2">
+                      <CalendarClock className="w-4 h-4 text-[#987BFF]" />
+                      <h3 className="text-base font-semibold text-[#F3F7FC]">{exam.name}</h3>
                     </div>
-                    <h3 className="font-display text-lg font-semibold text-white mt-1">{exam.name}</h3>
-                    <p className="text-xs text-slate-400 mt-1">
-                      {linkedSubjects.map((s) => s.name).join(' · ') || 'All subjects'}
-                    </p>
-                  </div>
-                  <div className="text-right shrink-0">
-                    <div className="font-mono-tabular text-2xl font-bold text-cyan-300">
-                      {exam.daysRemaining}
+                    <div className="text-xs text-[#91A3B8] font-mono-tabular mt-1">
+                      Date: {exam.date} · {exam.daysRemaining} days remaining
                     </div>
-                    <div className="text-[11px] text-slate-400">days left</div>
+                    {exam.notes && <p className="text-xs text-[#91A3B8] mt-1">{exam.notes}</p>}
                   </div>
-                </div>
-
-                <div>
-                  <div className="flex items-center justify-between text-xs mb-1.5">
-                    <span className="text-slate-400">Linked syllabus readiness</span>
-                    <span className="font-mono-tabular text-slate-200">{readiness}%</span>
-                  </div>
-                  <div className="h-1.5 rounded-full bg-slate-800 overflow-hidden">
-                    <div
-                      className="h-full bg-gradient-to-r from-violet-400 to-cyan-400 rounded-full"
-                      style={{ width: `${readiness}%` }}
-                    />
-                  </div>
-                  {exam.notes && <p className="text-xs text-slate-400 mt-2.5">{exam.notes}</p>}
-                </div>
-
-                <div className="flex justify-end border-t border-slate-800/80 pt-2.5">
                   <button
                     type="button"
                     onClick={() => onDeleteExam(exam.id)}
                     aria-label={`Delete exam ${exam.name}`}
-                    className="text-xs text-slate-500 hover:text-rose-400 inline-flex items-center gap-1 cursor-pointer"
+                    className="min-h-[36px] min-w-[36px] rounded-xl text-[#91A3B8] hover:text-rose-400 inline-flex items-center justify-center cursor-pointer"
                   >
-                    <Trash2 className="w-3.5 h-3.5" />
-                    <span>Remove</span>
+                    <Trash2 className="w-4 h-4" />
                   </button>
+                </div>
+
+                {/* Readiness Breakdown (NEVER fabricated) */}
+                <div className="p-3.5 rounded-xl bg-[#07111F] border border-slate-800 space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-xs font-semibold text-[#F3F7FC]">Exam Readiness</span>
+                    {readiness.available ? (
+                      <span className="font-mono-tabular text-base font-bold text-[#20C8F5]">
+                        {readiness.scorePercent}%
+                      </span>
+                    ) : (
+                      <span className="px-2.5 py-0.5 rounded-lg bg-amber-500/15 border border-amber-400/30 text-[11px] font-medium text-amber-200">
+                        Insufficient data
+                      </span>
+                    )}
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-xs">
+                    <div className="px-3 py-2 rounded-lg bg-[#0D1B2D] border border-slate-800">
+                      <div className="text-[11px] text-[#91A3B8]">Syllabus (40%)</div>
+                      <div className="font-mono-tabular text-[#F3F7FC] font-medium mt-0.5">
+                        {readiness.components.syllabusCompletionPercent !== null
+                          ? `${readiness.components.syllabusCompletionPercent}% (${readiness.pendingChaptersCount} pending)`
+                          : 'Not configured'}
+                      </div>
+                    </div>
+                    <div className="px-3 py-2 rounded-lg bg-[#0D1B2D] border border-slate-800">
+                      <div className="text-[11px] text-[#91A3B8]">Revisions (25%)</div>
+                      <div className="font-mono-tabular text-[#F3F7FC] font-medium mt-0.5">
+                        {readiness.components.revisionCoveragePercent !== null
+                          ? `${readiness.components.revisionCoveragePercent}% (${readiness.revisionBacklogCount} due)`
+                          : 'Not configured'}
+                      </div>
+                    </div>
+                    <div className="px-3 py-2 rounded-lg bg-[#0D1B2D] border border-slate-800">
+                      <div className="text-[11px] text-[#91A3B8]">Tests Avg (35%)</div>
+                      <div className="font-mono-tabular text-[#F3F7FC] font-medium mt-0.5">
+                        {readiness.components.testAveragePercent !== null
+                          ? `${readiness.components.testAveragePercent}% (${readiness.testsRecordedCount} test)`
+                          : 'No test data yet'}
+                      </div>
+                    </div>
+                  </div>
+
+                  {!readiness.available && readiness.missingInputs.length > 0 && (
+                    <div className="text-[11px] text-amber-200/90">
+                      Missing: {readiness.missingInputs.join(' · ')}
+                    </div>
+                  )}
+                  <div className="text-[11px] text-[#91A3B8]">{readiness.formulaDescription}</div>
                 </div>
               </article>
             );
           })
         )}
-      </div>
+      </section>
+
+      {/* Add Exam Form */}
+      <form onSubmit={handleSubmit} className="kyros-panel p-4 space-y-3">
+        <div className="flex items-center gap-2 text-sm font-semibold text-[#F3F7FC]">
+          <Plus className="w-4 h-4 text-[#20C8F5]" />
+          <span>Schedule Exam</span>
+        </div>
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+          <input
+            type="text"
+            value={name}
+            onChange={(e) => setName(e.target.value)}
+            placeholder="Exam name (e.g., CBSE Board Final)"
+            required
+            className="min-h-[42px] px-3 rounded-xl bg-[#07111F] border border-slate-700 text-sm text-[#F3F7FC]"
+          />
+          <input
+            type="date"
+            value={date}
+            onChange={(e) => setDate(e.target.value)}
+            required
+            className="min-h-[42px] px-3 rounded-xl bg-[#07111F] border border-slate-700 text-xs text-[#F3F7FC] font-mono-tabular"
+          />
+          <input
+            type="text"
+            value={notes}
+            onChange={(e) => setNotes(e.target.value)}
+            placeholder="Syllabus scope / notes"
+            className="min-h-[42px] px-3 rounded-xl bg-[#07111F] border border-slate-700 text-xs text-[#F3F7FC]"
+          />
+        </div>
+        <div className="flex flex-wrap gap-1.5">
+          {study.subjects.map((s) => {
+            const active = selectedSubjectIds.includes(s.id);
+            return (
+              <button
+                key={s.id}
+                type="button"
+                onClick={() => handleToggleSubject(s.id)}
+                className={`min-h-[34px] px-2.5 rounded-lg border text-xs cursor-pointer ${
+                  active
+                    ? 'bg-[#20C8F5]/18 border-[#20C8F5]/50 text-[#F3F7FC]'
+                    : 'bg-[#07111F] border-slate-800 text-[#91A3B8]'
+                }`}
+              >
+                {s.name}
+              </button>
+            );
+          })}
+        </div>
+        <button
+          type="submit"
+          className="min-h-[40px] px-4 rounded-xl bg-[#20C8F5] text-[#07111F] text-xs font-semibold cursor-pointer"
+        >
+          Add Exam
+        </button>
+      </form>
     </div>
   );
 };
-
-// unused icon guard
-void AlertTriangle;

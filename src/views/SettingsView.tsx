@@ -24,6 +24,7 @@ import {
 } from '../core/aiClient';
 import { countConfiguredApiKeys, exportApiKeysJson, parseApiKeysJson } from '../core/apiKeysStore';
 import { KYROS_APP_VERSION } from '../core/appVersion';
+import { OPEN_SOURCE_TTS_PRESETS } from '../core/openSourceTts';
 import { ELEVENLABS_VOICE_PRESETS, GEMINI_TTS_VOICE_LIST } from '../core/speechEngine';
 import type {
   AIProviderId,
@@ -31,12 +32,12 @@ import type {
   AppSettings,
   GeminiTtsVoiceName,
   HermesStatus,
+  OpenSourceTtsPresetId,
   SttProviderId,
   StudyProfile,
   TtsPlaybackStatus,
   TtsProviderId,
   TtsStatusSnapshot,
-  WhisperModelStatus,
 } from '../types/kyros';
 
 interface SettingsViewProps {
@@ -47,7 +48,6 @@ interface SettingsViewProps {
   hermesStatus: HermesStatus;
   ttsStatus?: TtsStatusSnapshot | null;
   ttsPlaybackStatus?: TtsPlaybackStatus | null;
-  whisperStatus?: WhisperModelStatus | null;
   accessibilityEnabled?: boolean;
   onUpdateApiKeys: (patch: Partial<ApiKeyVault>) => void;
   onReplaceApiKeys: (keys: ApiKeyVault) => void;
@@ -62,7 +62,6 @@ interface SettingsViewProps {
   onTestArtemis?: () => void;
   onTestVoice?: () => void;
   onRefreshTtsStatus?: () => void;
-  onPreloadWhisper?: () => void;
   onRequestAccessibility?: () => void;
   onExportBackup: () => void;
   onImportBackup: (jsonText: string) => void;
@@ -110,7 +109,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   hermesStatus,
   ttsStatus = null,
   ttsPlaybackStatus = null,
-  whisperStatus = null,
   accessibilityEnabled = false,
   onUpdateApiKeys,
   onReplaceApiKeys,
@@ -125,7 +123,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   onTestArtemis,
   onTestVoice,
   onRefreshTtsStatus,
-  onPreloadWhisper,
   onRequestAccessibility,
   onExportBackup,
   onImportBackup,
@@ -882,7 +879,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         <div className="kyros-panel rounded-2xl p-5 space-y-3" data-testid="settings-voice-section">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h2 className="font-display text-base font-semibold text-white">
-              Voice, Whisper STT &amp; TTS Engine
+              Voice &amp; TTS Engine
             </h2>
             <div className="flex items-center gap-2">
               {onRefreshTtsStatus && (
@@ -910,24 +907,23 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             </div>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-            <div>
-              <label htmlFor="set-stt-provider" className="block text-[11px] text-slate-400 mb-1">
-                STT Voice Recognition Engine
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-3 items-end">
+            <div className="min-w-0">
+              <label htmlFor="set-stt-provider" className="block text-[11px] text-slate-400 mb-1 truncate">
+                STT Recognition Engine
               </label>
               <select
                 id="set-stt-provider"
                 data-testid="set-stt-provider"
-                value={settings.voice.sttProvider || 'whisper-base'}
+                value="browser"
                 onChange={(e) => onUpdateVoice({ sttProvider: e.target.value as SttProviderId })}
                 className="w-full rounded-xl bg-slate-900 border border-slate-700/80 px-3 py-2 text-xs text-white"
               >
-                <option value="whisper-base">Whisper Base (On-Device · Multilingual q8)</option>
-                <option value="browser">Browser Web Speech API (Legacy)</option>
+                <option value="browser">Web Speech API (Push-to-Talk)</option>
               </select>
             </div>
-            <div>
-              <label htmlFor="set-tts-provider" className="block text-[11px] text-slate-400 mb-1">
+            <div className="min-w-0">
+              <label htmlFor="set-tts-provider" className="block text-[11px] text-slate-400 mb-1 truncate">
                 TTS Voice Provider
               </label>
               <select
@@ -937,14 +933,15 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 onChange={(e) => onUpdateVoice({ ttsProvider: e.target.value as TtsProviderId })}
                 className="w-full rounded-xl bg-slate-900 border border-slate-700/80 px-3 py-2 text-xs text-white"
               >
-                <option value="elevenlabs">ElevenLabs (Primary · Flash v2.5)</option>
-                <option value="gemini">Gemini TTS (Secondary · Flash Lite TTS)</option>
-                <option value="device">Device Web Speech (Offline Fallback)</option>
+                <option value="elevenlabs">ElevenLabs (Flash v2.5)</option>
+                <option value="gemini">Gemini TTS (Flash Lite)</option>
+                <option value="opensource">Open-Source Offline (SAM)</option>
+                <option value="device">Device Web Speech (OS)</option>
               </select>
             </div>
-            <div>
-              <label htmlFor="set-voice-lang" className="block text-[11px] text-slate-400 mb-1">
-                Recognition &amp; Speech Language
+            <div className="min-w-0">
+              <label htmlFor="set-voice-lang" className="block text-[11px] text-slate-400 mb-1 truncate">
+                Speech Language
               </label>
               <select
                 id="set-voice-lang"
@@ -961,60 +958,31 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             </div>
           </div>
 
-          {(settings.voice.sttProvider || 'whisper-base') === 'whisper-base' && (
+          {(settings.voice.ttsProvider || 'elevenlabs') === 'opensource' && (
             <div className="rounded-xl bg-slate-950/70 border border-cyan-500/20 p-3 space-y-2">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="min-w-0">
-                  <div className="text-xs font-medium text-white flex items-center gap-2">
-                    <span>Whisper Base STT Model</span>
-                    <span
-                      data-testid="whisper-status-badge"
-                      className={`px-2 py-0.5 rounded-md text-[10px] font-mono-tabular uppercase border ${
-                        whisperStatus?.state === 'ready'
-                          ? 'bg-emerald-500/15 border-emerald-400/40 text-emerald-300'
-                          : whisperStatus?.state === 'loading' || whisperStatus?.state === 'transcribing'
-                            ? 'bg-amber-500/15 border-amber-400/40 text-amber-300'
-                            : whisperStatus?.state === 'error'
-                              ? 'bg-rose-500/15 border-rose-400/40 text-rose-300'
-                              : 'bg-cyan-500/10 border-cyan-400/30 text-cyan-200'
-                      }`}
-                    >
-                      {whisperStatus?.state || 'idle'}
-                      {whisperStatus?.backend ? ` · ${whisperStatus.backend}` : ''}
-                    </span>
-                  </div>
-                  <div className="text-[11px] text-slate-400 font-mono-tabular truncate mt-0.5">
-                    {settings.voice.whisperModelId || 'onnx-community/whisper-base'} ·{' '}
-                    {whisperStatus?.message || 'Loads quantized q8 weights on demand or preload'}
-                  </div>
-                </div>
-                {onPreloadWhisper && (
-                  <button
-                    type="button"
-                    data-testid="preload-whisper-btn"
-                    onClick={onPreloadWhisper}
-                    disabled={whisperStatus?.state === 'loading' || whisperStatus?.state === 'transcribing'}
-                    className="min-h-[32px] px-3 rounded-lg bg-cyan-500/15 border border-cyan-400/40 text-[11px] font-medium text-cyan-200 hover:bg-cyan-500/25 disabled:opacity-50 inline-flex items-center gap-1.5 cursor-pointer shrink-0"
-                  >
-                    {whisperStatus?.state === 'loading' ? (
-                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                    ) : (
-                      <Download className="w-3.5 h-3.5" />
-                    )}
-                    <span>
-                      {whisperStatus?.state === 'ready' ? 'Whisper Ready' : 'Preload Whisper Base'}
-                    </span>
-                  </button>
-                )}
+              <div>
+                <label htmlFor="set-oss-tts-preset" className="block text-[11px] text-slate-400 mb-1">
+                  Open-Source Offline Voice Preset (sam-js)
+                </label>
+                <select
+                  id="set-oss-tts-preset"
+                  data-testid="set-oss-tts-preset"
+                  value={settings.voice.openSourceTtsPreset || 'kyros-clear'}
+                  onChange={(e) =>
+                    onUpdateVoice({ openSourceTtsPreset: e.target.value as OpenSourceTtsPresetId })
+                  }
+                  className="w-full rounded-xl bg-slate-900 border border-slate-700/80 px-3 py-2 text-xs text-white"
+                >
+                  {OPEN_SOURCE_TTS_PRESETS.map((preset) => (
+                    <option key={preset.id} value={preset.id}>
+                      {preset.name}
+                    </option>
+                  ))}
+                </select>
               </div>
-              {whisperStatus?.state === 'loading' && (
-                <div className="h-1.5 w-full rounded-full bg-slate-900 overflow-hidden">
-                  <div
-                    className="h-full bg-gradient-to-r from-cyan-400 to-blue-500 transition-all duration-200"
-                    style={{ width: `${Math.max(8, whisperStatus.progress)}%` }}
-                  />
-                </div>
-              )}
+              <p className="text-[11px] text-slate-400">
+                100% offline pure-JS 22kHz WAV synthesizer (no WASM downloads, no API keys required; runs natively in browser and Android APK).
+              </p>
             </div>
           )}
 
@@ -1139,11 +1107,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             data-testid="tts-connection-status"
             className="rounded-xl bg-slate-950/70 border border-slate-800/90 p-3 text-[11px] space-y-1"
           >
-            <div className="flex items-center justify-between text-slate-300">
-              <span>Cloud TTS Availability</span>
+            <div className="flex flex-wrap items-center justify-between gap-2 text-slate-300">
+              <span>TTS Engine Availability</span>
               <span className="font-mono-tabular text-cyan-300">
                 EL: {ttsStatus?.elevenlabs.configured ? 'Configured' : 'Server Secret Missing'} · Gemini:{' '}
-                {ttsStatus?.gemini.configured || Boolean(apiKeys.gemini) ? 'Ready' : 'Key Missing'}
+                {ttsStatus?.gemini.configured || Boolean(apiKeys.gemini) ? 'Ready' : 'Key Missing'} · OSS: SAM Ready
               </span>
             </div>
             {ttsPlaybackStatus && (

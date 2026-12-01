@@ -1,5 +1,11 @@
+import {
+  DEFAULT_OPENSOURCE_TTS_PRESET,
+  OPEN_SOURCE_TTS_PRESETS,
+  synthesizeOpenSourceTtsWav,
+} from './openSourceTts';
 import type {
   GeminiTtsVoiceName,
+  OpenSourceTtsPresetId,
   TtsPlaybackStatus,
   TtsProviderId,
   TtsStatusSnapshot,
@@ -10,6 +16,7 @@ import type {
  *
  * - Primary cloud voice: ElevenLabs via server-side `/api/tts/speak`
  * - Secondary cloud voice: Gemini TTS via server-side `/api/tts/speak`
+ * - Built-in offline open-source voice: SAM (`sam-js`) pure-JS 22kHz WAV synthesizer
  * - Graceful optional fallback: Device Web Speech (`window.speechSynthesis`)
  * - Strict sequential chunk queue + LRU blob cache + clean cancellation across turns
  */
@@ -137,7 +144,12 @@ export async function fetchTtsStatus(geminiApiKey?: string): Promise<TtsStatusSn
         defaultVoice: 'Kore',
         voices: GEMINI_TTS_VOICE_LIST,
       },
-      activeDefault: geminiApiKey?.trim() ? 'gemini' : 'device',
+      opensource: {
+        configured: true,
+        engine: 'sam-js',
+        presets: OPEN_SOURCE_TTS_PRESETS.map((p) => p.id),
+      },
+      activeDefault: geminiApiKey?.trim() ? 'gemini' : 'opensource',
     };
   }
   const headers: Record<string, string> = {};
@@ -183,6 +195,7 @@ export interface StreamingTTSOptions {
   elevenLabsVoiceId?: string;
   geminiTtsVoice?: GeminiTtsVoiceName;
   geminiTtsModel?: string;
+  openSourceTtsPreset?: OpenSourceTtsPresetId;
   fallbackToDevice?: boolean;
   geminiApiKey?: string;
   availableCloudProviders?: { elevenlabs?: boolean; gemini?: boolean };
@@ -204,6 +217,7 @@ export class StreamingTTSEngine {
   private elevenLabsVoiceId: string;
   private geminiTtsVoice: GeminiTtsVoiceName;
   private geminiTtsModel: string;
+  private openSourceTtsPreset: OpenSourceTtsPresetId;
   private fallbackToDevice: boolean;
   private geminiApiKey: string;
   private startTimeoutMs: number;
@@ -230,6 +244,7 @@ export class StreamingTTSEngine {
     this.elevenLabsVoiceId = opts.elevenLabsVoiceId || 'JBFqnCBsd6RMkjVDRZzb';
     this.geminiTtsVoice = opts.geminiTtsVoice || 'Kore';
     this.geminiTtsModel = opts.geminiTtsModel || 'gemini-3.8-flash-lite-tts';
+    this.openSourceTtsPreset = opts.openSourceTtsPreset || DEFAULT_OPENSOURCE_TTS_PRESET;
     this.fallbackToDevice = opts.fallbackToDevice !== false;
     this.geminiApiKey = opts.geminiApiKey || '';
     this.availableCloudProviders = opts.availableCloudProviders;
@@ -251,6 +266,7 @@ export class StreamingTTSEngine {
     }
     if (opts.geminiTtsVoice) this.geminiTtsVoice = opts.geminiTtsVoice;
     if (opts.geminiTtsModel) this.geminiTtsModel = opts.geminiTtsModel;
+    if (opts.openSourceTtsPreset) this.openSourceTtsPreset = opts.openSourceTtsPreset;
     if (typeof opts.fallbackToDevice === 'boolean') this.fallbackToDevice = opts.fallbackToDevice;
     if (opts.geminiApiKey !== undefined && opts.geminiApiKey !== this.geminiApiKey) {
       this.geminiApiKey = opts.geminiApiKey;
@@ -610,6 +626,31 @@ export class StreamingTTSEngine {
     });
   }
 
+  private getOpenSourceSpeechBlob(text: string): Blob {
+    const cacheKey = `opensource:${this.openSourceTtsPreset}:${this.rate.toFixed(1)}:${text}`;
+    const cached = this.audioCache.get(cacheKey);
+    if (cached) return cached;
+
+    const wavBytes = synthesizeOpenSourceTtsWav(text, {
+      preset: this.openSourceTtsPreset,
+      rate: this.rate,
+    });
+    if (!wavBytes) {
+      throw new Error('Open-Source TTS could not synthesize non-ASCII or empty text.');
+    }
+    const copy = new Uint8Array(wavBytes.length);
+    copy.set(wavBytes);
+    const blob = new Blob([copy.buffer], { type: 'audio/wav' });
+    this.cachePut(cacheKey, blob);
+    return blob;
+  }
+
+  private async playOpenSourceSpeech(text: string, token: number): Promise<void> {
+    if (token !== this.currentToken) return;
+    const blob = this.getOpenSourceSpeechBlob(text);
+    await this.playAudioBlob(blob, token);
+  }
+
   private async speakChunkWithFallback(chunk: string, token: number): Promise<void> {
     const chosen = this.provider;
     const cloudChain: Array<'elevenlabs' | 'gemini'> =
@@ -661,19 +702,62 @@ export class StreamingTTSEngine {
       }
     }
 
+    if (chosen === 'opensource') {
+      if (token !== this.currentToken) return;
+      try {
+        this.emitStatus('opensource', 'playing', 'Playing Open-Source Offline TTS (SAM WAV)');
+        await this.playOpenSourceSpeech(chunk, token);
+        return;
+      } catch (err) {
+        if (token !== this.currentToken) return;
+        lastErrorMessage = err instanceof Error ? err.message : 'Open-Source TTS playback failed.';
+        if (!this.fallbackToDevice) {
+          this.emitStatus('opensource', 'error', lastErrorMessage);
+          throw new Error(lastErrorMessage);
+        }
+      }
+    }
+
     if (chosen === 'device' || this.fallbackToDevice) {
       if (token !== this.currentToken) return;
-      if (chosen !== 'device' && lastErrorMessage) {
-        this.emitStatus(
-          'device',
-          'fallback',
-          `${lastErrorMessage} Using device voice fallback.`,
-        );
-      } else {
-        this.emitStatus('device', 'playing', 'Playing via device voice');
+      if (this.canUseDeviceSpeech()) {
+        try {
+          if (chosen !== 'device' && lastErrorMessage) {
+            this.emitStatus(
+              'device',
+              'fallback',
+              `${lastErrorMessage} Using device voice fallback.`,
+            );
+          } else {
+            this.emitStatus('device', 'playing', 'Playing via device voice');
+          }
+          await this.playDeviceSpeech(chunk, token);
+          return;
+        } catch (deviceErr) {
+          if (token !== this.currentToken) return;
+          lastErrorMessage =
+            deviceErr instanceof Error ? deviceErr.message : 'Device speech unavailable.';
+        }
       }
-      await this.playDeviceSpeech(chunk, token);
-      return;
+
+      // Final offline open-source WAV fallback if device speech is missing or stalled
+      if (chosen !== 'opensource') {
+        try {
+          this.emitStatus(
+            'opensource',
+            'fallback',
+            lastErrorMessage
+              ? `${lastErrorMessage} Using Open-Source Offline TTS.`
+              : 'Using Open-Source Offline TTS (SAM WAV).',
+          );
+          await this.playOpenSourceSpeech(chunk, token);
+          return;
+        } catch (ossErr) {
+          if (token !== this.currentToken) return;
+          lastErrorMessage =
+            ossErr instanceof Error ? ossErr.message : lastErrorMessage || 'Speech output unavailable.';
+        }
+      }
     }
 
     if (lastErrorMessage) {

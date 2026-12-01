@@ -5,24 +5,31 @@ import {
   ArrowLeft,
   Battery,
   Bell,
+  BookOpen,
   Brain,
+  CalendarClock,
   CalendarDays,
   CheckSquare,
+  ChevronRight,
   Clapperboard,
+  ClipboardCheck,
   Cpu,
   ExternalLink,
   HardDrive,
-  History,
   LayoutDashboard,
   Link2,
+  Palette,
   Play,
   Plus,
+  RotateCcw,
   Search,
   Settings,
   Shield,
+  Smartphone,
   Sparkles,
   Sun,
   Trash2,
+  User,
   UserCheck,
   Wifi,
   Youtube,
@@ -34,182 +41,342 @@ import {
   inspectDeviceCapabilities,
   type BrowserTelemetrySnapshot,
 } from '../core/deviceCapabilities';
+import { isAndroidUsageStatsPlatformSupported } from '../core/digitalHabits';
 import type {
   ActiveOperation,
+  AppSettings,
+  DigitalHabitsState,
   HermesStatus,
   KyrosShortcut,
   MemoryCategory,
   MemoryItem,
   MoreSubView,
+  RescheduleMode,
+  StudyProfile,
+  StudySubTab,
+  StudyWindow,
   SystemMetricsSnapshot,
 } from '../types/kyros';
 
 interface MoreHubProps {
   onSelectSubView: (sub: MoreSubView) => void;
-  onOpenTerminalHistory: () => void;
+  onOpenStudySubTab: (sub: StudySubTab) => void;
   memoryCount: number;
   shortcutCount: number;
   dailyTaskCount?: number;
   videoProjectCount?: number;
   calendarEventCount?: number;
   reminderCount?: number;
+  dueRevisionsCount?: number;
+}
+
+interface MoreRowItem {
+  id: string;
+  title: string;
+  subtitle: string;
+  icon: React.ComponentType<{ className?: string }>;
+  accent: string;
+  badge?: string;
+  onClick: () => void;
 }
 
 export const MoreHubPanel: React.FC<MoreHubProps> = ({
   onSelectSubView,
-  onOpenTerminalHistory,
+  onOpenStudySubTab,
   memoryCount,
   shortcutCount,
   dailyTaskCount = 0,
   videoProjectCount = 0,
   calendarEventCount = 0,
   reminderCount = 0,
+  dueRevisionsCount = 0,
 }) => {
-  const tiles = [
+  const [showWorkspaceTools, setShowWorkspaceTools] = useState(false);
+
+  const groups: Array<{ label: string; items: MoreRowItem[] }> = [
     {
-      id: 'command_center' as const,
+      label: 'ACADEMIC',
+      items: [
+        {
+          id: 'study-syllabus',
+          title: 'Subjects & Syllabus',
+          subtitle: 'Chapters, topics, 5-state tracking & mastery verification',
+          icon: BookOpen,
+          accent: 'text-[#20C8F5]',
+          onClick: () => onOpenStudySubTab('syllabus'),
+        },
+        {
+          id: 'study-revision',
+          title: 'Revision Center',
+          subtitle: 'Overdue, due today, upcoming & spaced-repetition intervals',
+          icon: RotateCcw,
+          accent: 'text-amber-300',
+          badge: dueRevisionsCount > 0 ? `${dueRevisionsCount} due` : undefined,
+          onClick: () => onOpenStudySubTab('revision'),
+        },
+        {
+          id: 'study-tests',
+          title: 'Tests & Results',
+          subtitle: 'Offline test logs, mistake mapping & evidence-backed weak topics',
+          icon: ClipboardCheck,
+          accent: 'text-emerald-300',
+          onClick: () => onOpenStudySubTab('tests'),
+        },
+        {
+          id: 'study-exams',
+          title: 'Exam Planner',
+          subtitle: 'Pre-board countdown, pending syllabus & transparent readiness',
+          icon: CalendarClock,
+          accent: 'text-[#987BFF]',
+          onClick: () => onOpenStudySubTab('exams'),
+        },
+      ],
+    },
+    {
+      label: 'PRODUCTIVITY',
+      items: [
+        {
+          id: 'automations',
+          title: 'AI Automations',
+          subtitle: `${shortcutCount} validated one-tap command shortcuts`,
+          icon: Zap,
+          accent: 'text-[#20C8F5]',
+          onClick: () => onSelectSubView('automations'),
+        },
+        {
+          id: 'reminders',
+          title: 'Reminders',
+          subtitle: `${reminderCount} scheduled one-time & recurring alerts`,
+          icon: Bell,
+          accent: 'text-amber-300',
+          onClick: () => onSelectSubView('reminders'),
+        },
+        {
+          id: 'daily_briefing',
+          title: 'Daily Briefing',
+          subtitle: 'Grounded morning summary across study, tasks & calendar',
+          icon: Sun,
+          accent: 'text-emerald-300',
+          onClick: () => onSelectSubView('daily_briefing'),
+        },
+      ],
+    },
+    {
+      label: 'PREFERENCES',
+      items: [
+        {
+          id: 'profile_goals',
+          title: 'Profile & Goals',
+          subtitle: 'CBSE Class 10 profile, pre-board date, target % & study windows',
+          icon: User,
+          accent: 'text-[#20C8F5]',
+          onClick: () => onSelectSubView('profile_goals'),
+        },
+        {
+          id: 'appearance',
+          title: 'Appearance',
+          subtitle: 'Midnight Glass theme, reduced motion & layout options',
+          icon: Palette,
+          accent: 'text-[#987BFF]',
+          onClick: () => onSelectSubView('appearance'),
+        },
+        {
+          id: 'privacy_permissions',
+          title: 'Privacy & Permissions',
+          subtitle: 'Android Usage Access, AI data sharing, Memory Vault & voice',
+          icon: Shield,
+          accent: 'text-emerald-300',
+          onClick: () => onSelectSubView('privacy_permissions'),
+        },
+        {
+          id: 'settings',
+          title: 'Settings',
+          subtitle: 'AI providers, models, TTS voice, Hermes bridge & backups',
+          icon: Settings,
+          accent: 'text-[#91A3B8]',
+          onClick: () => onSelectSubView('settings'),
+        },
+      ],
+    },
+  ];
+
+  const workspaceExtras: MoreRowItem[] = [
+    {
+      id: 'command_center',
       title: 'My Command Center',
-      desc: 'Unified hub for daily tasks, YouTube pipeline, calendar & briefing',
+      subtitle: 'Unified hub for daily tasks, creator pipeline & calendar',
       icon: LayoutDashboard,
-      accent: 'text-cyan-300',
+      accent: 'text-[#20C8F5]',
+      onClick: () => onSelectSubView('command_center'),
     },
     {
-      id: 'creator_studio' as const,
-      title: `Creator Studio (${videoProjectCount})`,
-      desc: 'YouTube ideas, ethical SEO, thumbnails & 9-step MAYA missions',
-      icon: Youtube,
-      accent: 'text-rose-400',
-    },
-    {
-      id: 'content_calendar' as const,
-      title: 'Content Calendar',
-      desc: 'Weekly recording, editing, thumbnail & upload milestones',
-      icon: Clapperboard,
-      accent: 'text-violet-400',
-    },
-    {
-      id: 'daily_tasks' as const,
+      id: 'daily_tasks',
       title: `Daily Tasks (${dailyTaskCount})`,
-      desc: 'Natural-language tasks, step breakdowns & daily schedule',
+      subtitle: 'Personal tasks & daily checklist',
       icon: CheckSquare,
-      accent: 'text-emerald-400',
+      accent: 'text-emerald-300',
+      onClick: () => onSelectSubView('daily_tasks'),
     },
     {
-      id: 'daily_briefing' as const,
-      title: 'Daily Briefing',
-      desc: 'Voice & text morning briefing across life, creator & study',
-      icon: Sun,
-      accent: 'text-amber-300',
-    },
-    {
-      id: 'calendar' as const,
+      id: 'calendar',
       title: `Calendar Intelligence (${calendarEventCount})`,
-      desc: 'Conflict checks, free slot suggestions & Google Calendar sync',
+      subtitle: 'Schedule conflicts & Google Calendar sync',
       icon: CalendarDays,
       accent: 'text-sky-400',
+      onClick: () => onSelectSubView('calendar'),
     },
     {
-      id: 'reminders' as const,
-      title: `Reminders (${reminderCount})`,
-      desc: 'One-time & recurring daily/weekly alerts',
-      icon: Bell,
-      accent: 'text-amber-400',
+      id: 'creator_studio',
+      title: `Creator Studio (${videoProjectCount})`,
+      subtitle: 'YouTube workflow, scripts & content calendar',
+      icon: Youtube,
+      accent: 'text-rose-400',
+      onClick: () => onSelectSubView('creator_studio'),
     },
     {
-      id: 'calendar_connections' as const,
-      title: 'Calendar Connections',
-      desc: 'Official Google Calendar OAuth & YouTube read-only status',
-      icon: Link2,
-      accent: 'text-cyan-400',
+      id: 'content_calendar',
+      title: 'Content Calendar',
+      subtitle: 'Weekly recording & upload schedule',
+      icon: Clapperboard,
+      accent: 'text-[#987BFF]',
+      onClick: () => onSelectSubView('content_calendar'),
     },
     {
-      id: 'creator_profile' as const,
+      id: 'creator_profile',
       title: 'Creator Profile',
-      desc: 'Configure channel niche, audience, style & upload cadence',
+      subtitle: 'Channel niche & style preferences',
       icon: UserCheck,
       accent: 'text-indigo-300',
+      onClick: () => onSelectSubView('creator_profile'),
     },
     {
-      id: 'launcher' as const,
-      title: 'App Launcher & Capabilities',
-      desc: 'Allowlisted apps and honest device permission matrix',
-      icon: AppWindow,
-      accent: 'text-cyan-400',
+      id: 'calendar_connections',
+      title: 'Calendar Connections',
+      subtitle: 'Google Calendar OAuth & status',
+      icon: Link2,
+      accent: 'text-[#20C8F5]',
+      onClick: () => onSelectSubView('calendar_connections'),
     },
     {
-      id: 'skills' as const,
-      title: 'Skills Registry',
-      desc: 'Modular intelligence & orchestration capabilities',
-      icon: Sparkles,
-      accent: 'text-violet-400',
-    },
-    {
-      id: 'memory' as const,
+      id: 'memory',
       title: `Memory Vault (${memoryCount})`,
-      desc: 'Inspect, search, edit, or disable saved preferences',
+      subtitle: 'Inspect, edit, or disable saved preferences',
       icon: Brain,
-      accent: 'text-emerald-400',
+      accent: 'text-emerald-300',
+      onClick: () => onSelectSubView('memory'),
     },
     {
-      id: 'automations' as const,
-      title: `Automations & Shortcuts (${shortcutCount})`,
-      desc: 'Validated one-tap command workflows',
-      icon: Zap,
-      accent: 'text-amber-400',
+      id: 'launcher',
+      title: 'App Launcher & Capabilities',
+      subtitle: 'Allowlisted apps & device permission matrix',
+      icon: AppWindow,
+      accent: 'text-[#20C8F5]',
+      onClick: () => onSelectSubView('launcher'),
     },
     {
-      id: 'history' as const,
-      title: 'Task History',
-      desc: 'Audit log of commands, AI calls, and study actions',
-      icon: History,
-      accent: 'text-sky-400',
+      id: 'skills',
+      title: 'Skills Registry',
+      subtitle: 'Connected intelligence & orchestration modules',
+      icon: Sparkles,
+      accent: 'text-[#987BFF]',
+      onClick: () => onSelectSubView('skills'),
     },
     {
-      id: 'monitor' as const,
+      id: 'monitor',
       title: 'System Monitor',
-      desc: 'Real host CPU, RAM, storage, and connected services',
+      subtitle: 'Live host CPU, RAM, storage & connected services',
       icon: Activity,
-      accent: 'text-cyan-300',
-    },
-    {
-      id: 'settings' as const,
-      title: 'Settings',
-      desc: 'AI providers, ElevenLabs/Gemini voice, security & backup',
-      icon: Settings,
-      accent: 'text-indigo-300',
+      accent: 'text-[#20C8F5]',
+      onClick: () => onSelectSubView('monitor'),
     },
   ];
 
   return (
-    <div className="space-y-5">
+    <div className="space-y-6 max-w-3xl mx-auto" data-testid="more-hub-panel">
       <header>
-        <h1 className="font-display text-2xl font-semibold text-white">More Modules</h1>
-        <p className="text-xs text-slate-400 mt-0.5">
-          Creator Studio, Daily Life Management, memory management, device capabilities, and configuration
+        <h1 className="font-display text-2xl font-bold text-[#F3F7FC]">More</h1>
+        <p className="text-xs text-[#91A3B8] mt-0.5">
+          Academic tools, daily productivity, and KYROS preferences
         </p>
       </header>
 
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5">
-        {tiles.map((tile) => {
-          const Icon = tile.icon;
-          return (
-            <button
-              key={tile.id}
-              type="button"
-              onClick={() =>
-                tile.id === 'history' ? onOpenTerminalHistory() : onSelectSubView(tile.id)
-              }
-              className="kyros-panel rounded-2xl p-5 text-left hover:border-cyan-400/45 transition-colors flex flex-col justify-between gap-3 cursor-pointer"
-            >
-              <Icon className={`w-6 h-6 ${tile.accent}`} />
-              <div>
-                <h2 className="font-display text-base font-semibold text-white">{tile.title}</h2>
-                <p className="text-xs text-slate-400 mt-1">{tile.desc}</p>
-              </div>
-            </button>
-          );
-        })}
-      </div>
+      {groups.map((group) => (
+        <section key={group.label} className="space-y-2">
+          <h2 className="px-1 text-[11px] font-mono-tabular font-semibold uppercase tracking-[0.14em] text-[#91A3B8]">
+            {group.label}
+          </h2>
+          <div className="kyros-panel divide-y divide-slate-800/80 overflow-hidden">
+            {group.items.map((item) => {
+              const Icon = item.icon;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={item.onClick}
+                  className="w-full min-h-[60px] px-4 py-3 flex items-center justify-between gap-3 hover:bg-[#12243A]/75 transition-colors text-left cursor-pointer"
+                >
+                  <div className="flex items-center gap-3.5 min-w-0">
+                    <div className="w-9 h-9 rounded-xl bg-[#12243A] border border-slate-700/70 flex items-center justify-center shrink-0">
+                      <Icon className={`w-4 h-4 ${item.accent}`} />
+                    </div>
+                    <div className="min-w-0">
+                      <div className="text-[15px] font-medium text-[#F3F7FC] truncate">{item.title}</div>
+                      <div className="text-xs text-[#91A3B8] truncate">{item.subtitle}</div>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    {item.badge && (
+                      <span className="px-2 py-0.5 rounded-lg bg-amber-500/15 border border-amber-400/30 text-[11px] font-mono-tabular text-amber-200">
+                        {item.badge}
+                      </span>
+                    )}
+                    <ChevronRight className="w-4 h-4 text-[#91A3B8]" />
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+        </section>
+      ))}
+
+      {/* Collapsible Additional Preserved KYROS Modules (Zero clutter, zero broken links) */}
+      <section className="space-y-2">
+        <button
+          type="button"
+          onClick={() => setShowWorkspaceTools((v) => !v)}
+          className="w-full px-1 py-1 flex items-center justify-between text-[11px] font-mono-tabular font-semibold uppercase tracking-[0.14em] text-[#91A3B8] hover:text-[#F3F7FC] cursor-pointer"
+        >
+          <span>WORKSPACE &amp; CREATOR MODULES ({workspaceExtras.length})</span>
+          <span>{showWorkspaceTools ? 'Hide' : 'Show'}</span>
+        </button>
+
+        {showWorkspaceTools && (
+          <div className="kyros-panel divide-y divide-slate-800/80 overflow-hidden">
+            {workspaceExtras.map((item) => {
+              const Icon = item.icon;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={item.onClick}
+                  className="w-full min-h-[56px] px-4 py-2.5 flex items-center justify-between gap-3 hover:bg-[#12243A]/75 transition-colors text-left cursor-pointer"
+                >
+                  <div className="flex items-center gap-3 min-w-0">
+                    <div className="w-8 h-8 rounded-xl bg-[#12243A] border border-slate-700/70 flex items-center justify-center shrink-0">
+                      <Icon className={`w-4 h-4 ${item.accent}`} />
+                    </div>
+                    <div className="min-w-0">
+                      <div className="text-sm font-medium text-[#F3F7FC] truncate">{item.title}</div>
+                      <div className="text-xs text-[#91A3B8] truncate">{item.subtitle}</div>
+                    </div>
+                  </div>
+                  <ChevronRight className="w-4 h-4 text-[#91A3B8] shrink-0" />
+                </button>
+              );
+            })}
+          </div>
+        )}
+      </section>
     </div>
   );
 };
@@ -938,3 +1105,492 @@ export const SystemMonitorView: React.FC<{
     </div>
   );
 };
+
+// --- PROFILE & GOALS (ACADEMIC PROFILE & STUDY WINDOWS) ---
+const ALL_WEEK_DAYS: StudyWindow['days'] = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+
+export const ProfileGoalsView: React.FC<{
+  profile: StudyProfile;
+  onUpdateProfile: (patch: Partial<StudyProfile>) => void;
+  onBack: () => void;
+}> = ({ profile, onUpdateProfile, onBack }) => {
+  const [winLabel, setWinLabel] = useState('Evening Study Block');
+  const [winStart, setWinStart] = useState('17:30');
+  const [winEnd, setWinEnd] = useState('19:30');
+  const [winDays, setWinDays] = useState<StudyWindow['days']>(['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']);
+
+  const handleToggleDay = (day: StudyWindow['days'][number]) => {
+    setWinDays((prev) => (prev.includes(day) ? prev.filter((d) => d !== day) : [...prev, day]));
+  };
+
+  const handleAddWindow = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!winLabel.trim() || !winStart || !winEnd || winEnd <= winStart) return;
+    const next: StudyWindow = {
+      id: `win-${Date.now().toString(36)}`,
+      label: winLabel.trim(),
+      startTime: winStart,
+      endTime: winEnd,
+      days: winDays.length > 0 ? winDays : ALL_WEEK_DAYS,
+    };
+    onUpdateProfile({
+      availableStudyWindows: [...(profile.availableStudyWindows || []), next],
+    });
+    setWinLabel('');
+  };
+
+  const handleDeleteWindow = (id: string) => {
+    onUpdateProfile({
+      availableStudyWindows: (profile.availableStudyWindows || []).filter((w) => w.id !== id),
+    });
+  };
+
+  return (
+    <div className="space-y-5 max-w-3xl mx-auto" data-testid="profile-goals-view">
+      <MoreSubHeader
+        title="Profile & Academic Goals"
+        subtitle="Confirmed board, class, pre-board target, school timing, and available study windows"
+        onBack={onBack}
+      />
+
+      <section className="kyros-panel p-5 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h2 className="text-sm font-semibold text-[#F3F7FC]">Academic Profile</h2>
+            <p className="text-xs text-[#91A3B8]">
+              {profile.profileConfirmed
+                ? 'Profile confirmed — used by Adaptive Study Planner & Exam Planner.'
+                : 'Defaults pre-filled — confirm or edit your details below.'}
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => onUpdateProfile({ profileConfirmed: true })}
+            className={`min-h-[38px] px-4 rounded-xl text-xs font-semibold cursor-pointer ${
+              profile.profileConfirmed
+                ? 'bg-emerald-500/15 border border-emerald-400/35 text-emerald-200'
+                : 'bg-[#20C8F5] text-[#07111F]'
+            }`}
+          >
+            {profile.profileConfirmed ? 'Profile Confirmed' : 'Confirm Profile'}
+          </button>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+          <div>
+            <label className="block text-[11px] text-[#91A3B8] mb-1">Student Name</label>
+            <input
+              type="text"
+              value={profile.studentName}
+              onChange={(e) => onUpdateProfile({ studentName: e.target.value })}
+              className="w-full min-h-[40px] px-3 rounded-xl bg-[#07111F] border border-slate-700 text-[#F3F7FC]"
+            />
+          </div>
+          <div>
+            <label className="block text-[11px] text-[#91A3B8] mb-1">Board</label>
+            <input
+              type="text"
+              value={profile.board}
+              onChange={(e) => onUpdateProfile({ board: e.target.value })}
+              className="w-full min-h-[40px] px-3 rounded-xl bg-[#07111F] border border-slate-700 text-[#F3F7FC]"
+            />
+          </div>
+          <div>
+            <label className="block text-[11px] text-[#91A3B8] mb-1">Class</label>
+            <input
+              type="text"
+              value={profile.className}
+              onChange={(e) => onUpdateProfile({ className: e.target.value })}
+              className="w-full min-h-[40px] px-3 rounded-xl bg-[#07111F] border border-slate-700 text-[#F3F7FC]"
+            />
+          </div>
+          <div>
+            <label className="block text-[11px] text-[#91A3B8] mb-1">Pre-Board Date</label>
+            <input
+              type="date"
+              value={profile.preBoardDate}
+              onChange={(e) => onUpdateProfile({ preBoardDate: e.target.value })}
+              className="w-full min-h-[40px] px-3 rounded-xl bg-[#07111F] border border-slate-700 text-[#F3F7FC] font-mono-tabular"
+            />
+          </div>
+          <div>
+            <label className="block text-[11px] text-[#91A3B8] mb-1">School Timing</label>
+            <select
+              value={profile.schoolTiming}
+              onChange={(e) =>
+                onUpdateProfile({
+                  schoolTiming: e.target.value as StudyProfile['schoolTiming'],
+                })
+              }
+              className="w-full min-h-[40px] px-3 rounded-xl bg-[#07111F] border border-slate-700 text-[#F3F7FC]"
+            >
+              <option value="Morning">Morning</option>
+              <option value="Afternoon">Afternoon</option>
+              <option value="Evening">Evening</option>
+              <option value="Flexible">Flexible</option>
+            </select>
+          </div>
+          <div>
+            <label className="block text-[11px] text-[#91A3B8] mb-1">Exact School Hours (optional)</label>
+            <input
+              type="text"
+              value={profile.schoolHours}
+              onChange={(e) => onUpdateProfile({ schoolHours: e.target.value })}
+              placeholder="e.g., 07:30 - 13:30"
+              className="w-full min-h-[40px] px-3 rounded-xl bg-[#07111F] border border-slate-700 text-[#F3F7FC]"
+            />
+          </div>
+          <div>
+            <label className="block text-[11px] text-[#91A3B8] mb-1">Target Percentage (%)</label>
+            <input
+              type="number"
+              min={40}
+              max={100}
+              value={profile.academicTargetPercent}
+              onChange={(e) => onUpdateProfile({ academicTargetPercent: Number(e.target.value) })}
+              className="w-full min-h-[40px] px-3 rounded-xl bg-[#07111F] border border-slate-700 text-[#F3F7FC] font-mono-tabular"
+            />
+          </div>
+          <div>
+            <label className="block text-[11px] text-[#91A3B8] mb-1">Daily Self-Study Target (minutes)</label>
+            <input
+              type="number"
+              min={0}
+              max={720}
+              value={profile.dailyTargetMinutes}
+              onChange={(e) => onUpdateProfile({ dailyTargetMinutes: Math.max(0, Number(e.target.value)) })}
+              className="w-full min-h-[40px] px-3 rounded-xl bg-[#07111F] border border-slate-700 text-[#F3F7FC] font-mono-tabular"
+            />
+          </div>
+          <div>
+            <label className="block text-[11px] text-[#91A3B8] mb-1">Preferred Session Length (min)</label>
+            <input
+              type="number"
+              min={15}
+              max={90}
+              value={profile.preferredSessionMinutes}
+              onChange={(e) =>
+                onUpdateProfile({ preferredSessionMinutes: Math.max(15, Number(e.target.value)) })
+              }
+              className="w-full min-h-[40px] px-3 rounded-xl bg-[#07111F] border border-slate-700 text-[#F3F7FC] font-mono-tabular"
+            />
+          </div>
+          <div>
+            <label className="block text-[11px] text-[#91A3B8] mb-1">Missed-Task Reschedule Mode</label>
+            <select
+              value={profile.rescheduleMode}
+              onChange={(e) => onUpdateProfile({ rescheduleMode: e.target.value as RescheduleMode })}
+              className="w-full min-h-[40px] px-3 rounded-xl bg-[#07111F] border border-slate-700 text-[#F3F7FC]"
+            >
+              <option value="recommend">Recommend (ask before applying)</option>
+              <option value="adaptive">Adaptive (capacity-aware)</option>
+              <option value="manual">Manual only</option>
+            </select>
+          </div>
+        </div>
+
+        <div>
+          <label className="block text-[11px] text-[#91A3B8] mb-1">Schedule Constraints / Tuition Notes</label>
+          <input
+            type="text"
+            value={profile.constraintsNotes}
+            onChange={(e) => onUpdateProfile({ constraintsNotes: e.target.value })}
+            placeholder="e.g., Coaching Tue/Thu 16:00-17:30"
+            className="w-full min-h-[40px] px-3 rounded-xl bg-[#07111F] border border-slate-700 text-xs text-[#F3F7FC]"
+          />
+        </div>
+      </section>
+
+      {/* Available Study Windows */}
+      <section className="kyros-panel p-5 space-y-3">
+        <div>
+          <h2 className="text-sm font-semibold text-[#F3F7FC]">Available Study Windows</h2>
+          <p className="text-xs text-[#91A3B8]">
+            Used by Adaptive Study Planner for time-slotting and by Android Digital Habits for study-window overlap analysis.
+          </p>
+        </div>
+
+        {(profile.availableStudyWindows || []).length === 0 ? (
+          <div className="text-xs text-[#91A3B8] py-2">No study windows added yet.</div>
+        ) : (
+          <div className="space-y-2">
+            {profile.availableStudyWindows.map((win) => (
+              <div
+                key={win.id}
+                className="p-3 rounded-xl bg-[#07111F] border border-slate-800 flex items-center justify-between gap-2 text-xs"
+              >
+                <div>
+                  <div className="font-medium text-[#F3F7FC]">{win.label}</div>
+                  <div className="text-[11px] text-[#91A3B8] font-mono-tabular">
+                    {win.startTime} – {win.endTime} · {win.days.join(', ')}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => handleDeleteWindow(win.id)}
+                  aria-label={`Remove ${win.label}`}
+                  className="min-h-[34px] min-w-[34px] rounded-lg text-[#91A3B8] hover:text-rose-400 inline-flex items-center justify-center cursor-pointer"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
+
+        <form onSubmit={handleAddWindow} className="pt-3 border-t border-slate-800 space-y-2.5">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+            <input
+              type="text"
+              value={winLabel}
+              onChange={(e) => setWinLabel(e.target.value)}
+              placeholder="Window label"
+              required
+              className="min-h-[40px] px-3 rounded-xl bg-[#07111F] border border-slate-700 text-xs text-[#F3F7FC]"
+            />
+            <input
+              type="time"
+              value={winStart}
+              onChange={(e) => setWinStart(e.target.value)}
+              className="min-h-[40px] px-3 rounded-xl bg-[#07111F] border border-slate-700 text-xs text-[#F3F7FC] font-mono-tabular"
+            />
+            <input
+              type="time"
+              value={winEnd}
+              onChange={(e) => setWinEnd(e.target.value)}
+              className="min-h-[40px] px-3 rounded-xl bg-[#07111F] border border-slate-700 text-xs text-[#F3F7FC] font-mono-tabular"
+            />
+          </div>
+          <div className="flex flex-wrap items-center gap-1.5">
+            {ALL_WEEK_DAYS.map((d) => (
+              <button
+                key={d}
+                type="button"
+                onClick={() => handleToggleDay(d)}
+                className={`min-h-[32px] px-2.5 rounded-lg border text-xs cursor-pointer ${
+                  winDays.includes(d)
+                    ? 'bg-[#20C8F5]/18 border-[#20C8F5]/50 text-[#F3F7FC]'
+                    : 'bg-[#07111F] border-slate-800 text-[#91A3B8]'
+                }`}
+              >
+                {d}
+              </button>
+            ))}
+            <button
+              type="submit"
+              className="ml-auto min-h-[36px] px-4 rounded-xl bg-[#20C8F5] text-[#07111F] text-xs font-semibold cursor-pointer"
+            >
+              Add Window
+            </button>
+          </div>
+        </form>
+      </section>
+    </div>
+  );
+};
+
+// --- APPEARANCE PREFERENCES ---
+export const AppearanceView: React.FC<{
+  settings: AppSettings;
+  onUpdateSettings: (patch: Partial<AppSettings>) => void;
+  onBack: () => void;
+}> = ({ settings, onUpdateSettings, onBack }) => (
+  <div className="space-y-5 max-w-3xl mx-auto" data-testid="appearance-view">
+    <MoreSubHeader
+      title="Appearance"
+      subtitle="Midnight Glass surface density, motion accessibility, and desktop panels"
+      onBack={onBack}
+    />
+
+    <section className="kyros-panel divide-y divide-slate-800/80 overflow-hidden">
+      <div className="p-4 flex items-center justify-between gap-3">
+        <div>
+          <div className="text-sm font-medium text-[#F3F7FC]">Surface Theme</div>
+          <div className="text-xs text-[#91A3B8]">Midnight Glass (#07111F) with Electric Cyan accents</div>
+        </div>
+        <select
+          value={settings.theme}
+          onChange={(e) => onUpdateSettings({ theme: e.target.value as AppSettings['theme'] })}
+          className="min-h-[38px] px-3 rounded-xl bg-[#07111F] border border-slate-700 text-xs text-[#F3F7FC]"
+        >
+          <option value="midnight">Midnight Glass</option>
+          <option value="cosmic">Deep Cosmic</option>
+        </select>
+      </div>
+
+      <label className="p-4 flex items-center justify-between gap-3 cursor-pointer">
+        <div>
+          <div className="text-sm font-medium text-[#F3F7FC]">Reduced Motion</div>
+          <div className="text-xs text-[#91A3B8]">Disable ambient orb pulses and spring transitions</div>
+        </div>
+        <input
+          type="checkbox"
+          checked={settings.reducedMotion}
+          onChange={(e) => onUpdateSettings({ reducedMotion: e.target.checked })}
+          className="accent-[#20C8F5] w-4 h-4"
+        />
+      </label>
+
+      <label className="p-4 flex items-center justify-between gap-3 cursor-pointer">
+        <div>
+          <div className="text-sm font-medium text-[#F3F7FC]">Desktop Study &amp; Ops Sidebar</div>
+          <div className="text-xs text-[#91A3B8]">Show live study pulse rail on wide desktop viewports</div>
+        </div>
+        <input
+          type="checkbox"
+          checked={settings.showRightActivityPanel}
+          onChange={(e) => onUpdateSettings({ showRightActivityPanel: e.target.checked })}
+          className="accent-[#20C8F5] w-4 h-4"
+        />
+      </label>
+    </section>
+  </div>
+);
+
+// --- PRIVACY & PERMISSIONS ---
+export const PrivacyPermissionsView: React.FC<{
+  settings: AppSettings;
+  studyProfile: StudyProfile;
+  digitalHabits: DigitalHabitsState;
+  accessibilityEnabled: boolean;
+  onUpdateSettings: (patch: Partial<AppSettings>) => void;
+  onUpdateProfile: (patch: Partial<StudyProfile>) => void;
+  onUpdateDigitalHabits: (patch: Partial<DigitalHabitsState>) => void;
+  onOpenAndroidUsageSettings: () => void;
+  onRequestAccessibility: () => void;
+  onClearUsageData: () => void;
+  onOpenMemoryVault: () => void;
+  onBack: () => void;
+}> = ({
+  settings,
+  studyProfile,
+  digitalHabits,
+  accessibilityEnabled,
+  onUpdateSettings,
+  onUpdateProfile,
+  onUpdateDigitalHabits,
+  onOpenAndroidUsageSettings,
+  onRequestAccessibility,
+  onClearUsageData,
+  onOpenMemoryVault,
+  onBack,
+}) => {
+  const nativeUsageSupported = isAndroidUsageStatsPlatformSupported();
+
+  return (
+    <div className="space-y-5 max-w-3xl mx-auto" data-testid="privacy-permissions-view">
+      <MoreSubHeader
+        title="Privacy & Permissions"
+        subtitle="Explicit consent controls for AI context, Android Usage Access, Memory, and Voice"
+        onBack={onBack}
+      />
+
+      <section className="kyros-panel divide-y divide-slate-800/80 overflow-hidden">
+        <label className="p-4 flex items-center justify-between gap-3 cursor-pointer">
+          <div>
+            <div className="text-sm font-medium text-[#F3F7FC]">AI Study Context Permission</div>
+            <div className="text-xs text-[#91A3B8]">
+              Share verified local study state with AI only on study-related prompts
+            </div>
+          </div>
+          <input
+            type="checkbox"
+            checked={studyProfile.aiCoachPermission}
+            onChange={(e) => onUpdateProfile({ aiCoachPermission: e.target.checked })}
+            className="accent-[#20C8F5] w-4 h-4"
+          />
+        </label>
+
+        <label className="p-4 flex items-center justify-between gap-3 cursor-pointer">
+          <div>
+            <div className="text-sm font-medium text-[#F3F7FC]">Share Digital Habits Summary with AI</div>
+            <div className="text-xs text-[#91A3B8]">
+              Opt-in only · Aggregated foreground minutes only (never messages or passwords)
+            </div>
+          </div>
+          <input
+            type="checkbox"
+            checked={digitalHabits.shareWithAi}
+            onChange={(e) => onUpdateDigitalHabits({ shareWithAi: e.target.checked })}
+            className="accent-[#20C8F5] w-4 h-4"
+          />
+        </label>
+
+        <label className="p-4 flex items-center justify-between gap-3 cursor-pointer">
+          <div>
+            <div className="text-sm font-medium text-[#F3F7FC]">Persistent Memory Injection</div>
+            <div className="text-xs text-[#91A3B8]">Include saved Memory Vault preferences in AI chat</div>
+          </div>
+          <input
+            type="checkbox"
+            checked={settings.memoryEnabled}
+            onChange={(e) => onUpdateSettings({ memoryEnabled: e.target.checked })}
+            className="accent-[#20C8F5] w-4 h-4"
+          />
+        </label>
+
+        <div className="p-4 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-start gap-2.5">
+            <Smartphone className="w-4 h-4 text-[#20C8F5] mt-0.5 shrink-0" />
+            <div>
+              <div className="text-sm font-medium text-[#F3F7FC]">Android Usage Access (UsageStatsManager)</div>
+              <div className="text-xs text-[#91A3B8]">
+                Status: {digitalHabits.permissionStatus} ·{' '}
+                {nativeUsageSupported ? 'Android APK detected' : 'Requires Android APK'}
+              </div>
+            </div>
+          </div>
+          <div className="flex items-center gap-2">
+            {nativeUsageSupported && (
+              <button
+                type="button"
+                onClick={onOpenAndroidUsageSettings}
+                className="min-h-[36px] px-3 rounded-xl bg-[#12243A] border border-slate-700 text-xs text-[#20C8F5] cursor-pointer"
+              >
+                Open Settings
+              </button>
+            )}
+            {digitalHabits.dailySummaries.length > 0 && (
+              <button
+                type="button"
+                onClick={onClearUsageData}
+                className="min-h-[36px] px-3 rounded-xl bg-rose-500/15 border border-rose-500/30 text-xs text-rose-200 cursor-pointer"
+              >
+                Clear Usage Data
+              </button>
+            )}
+          </div>
+        </div>
+
+        <div className="p-4 flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <div className="text-sm font-medium text-[#F3F7FC]">Android Accessibility Service</div>
+            <div className="text-xs text-[#91A3B8]">
+              Status: {accessibilityEnabled ? 'Connected' : 'Not enabled (optional Android APK automation)'}
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={onRequestAccessibility}
+            className="min-h-[36px] px-3 rounded-xl bg-[#12243A] border border-slate-700 text-xs text-[#F3F7FC] cursor-pointer"
+          >
+            Configure
+          </button>
+        </div>
+
+        <button
+          type="button"
+          onClick={onOpenMemoryVault}
+          className="w-full p-4 flex items-center justify-between gap-3 hover:bg-[#12243A]/70 text-left cursor-pointer"
+        >
+          <div>
+            <div className="text-sm font-medium text-[#F3F7FC]">Inspect &amp; Edit Memory Vault</div>
+            <div className="text-xs text-[#91A3B8]">Review or delete any stored preference</div>
+          </div>
+          <ChevronRight className="w-4 h-4 text-[#91A3B8]" />
+        </button>
+      </section>
+    </div>
+  );
+};
+

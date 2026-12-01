@@ -16,9 +16,6 @@ export default defineConfig(() => {
     define: {
       __KYROS_APP_VERSION__: JSON.stringify(appVersion),
     },
-    optimizeDeps: {
-      exclude: ['@huggingface/transformers'],
-    },
     worker: {
       format: 'es' as const,
     },

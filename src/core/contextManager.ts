@@ -1,5 +1,5 @@
-import { buildStudyCoachContext } from './studyLogic';
-import type { ChatMessage, MemoryItem, StudyState } from '../types/kyros';
+import { buildStudyCoachContext, isStudyRelatedQuery } from './studyLogic';
+import type { ChatMessage, DigitalHabitsState, MemoryItem, StudyState } from '../types/kyros';
 import type { CreatorLifeState } from '../types/creatorLife';
 
 export interface KyrosActiveContext {
@@ -43,7 +43,6 @@ export function resolveFollowUpInput(
 
   if (!clean) return { resolvedText: clean };
 
-  // Follow-up: "open that app", "reopen it", "open the previous app again"
   if (
     /^(?:reopen|open)\s+(?:that\s+app|that\s+site|that\s+website|the\s+previous\s+(?:app|one)|it)(?:\s+again)?[.!?]*$/i.test(
       lower,
@@ -58,7 +57,6 @@ export function resolveFollowUpInput(
     }
   }
 
-  // Follow-up: "continue" / "resume" / "carry on"
   if (/^(?:continue|resume|carry on|aage badho|continue that)[.!?]*$/i.test(lower)) {
     const lastAssistant = [...recentMessages]
       .reverse()
@@ -77,7 +75,6 @@ export function resolveFollowUpInput(
     }
   }
 
-  // Follow-up: "summarize that" / "explain that simply"
   if (/^(?:summarize|explain|simplify)\s+(?:that|this|the previous one|it)[.!?]*$/i.test(lower)) {
     const lastAssistant = [...recentMessages]
       .reverse()
@@ -94,13 +91,10 @@ export function resolveFollowUpInput(
   return { resolvedText: clean };
 }
 
-/**
- * Selects the most relevant memories for the current query instead of dumping blindly.
- */
 export function selectRelevantMemories(
   query: string,
   memories: MemoryItem[],
-  limit = 6,
+  limit = 5,
 ): MemoryItem[] {
   if (memories.length <= limit) return memories;
   const queryTokens = new Set(tokenize(query));
@@ -112,8 +106,7 @@ export function selectRelevantMemories(
     for (const tok of textTokens) {
       if (queryTokens.has(tok)) overlap += 2;
     }
-    // Slight preference boost for User preference & recent updates
-    const prefBoost = mem.category === 'User preference' ? 1.2 : 0;
+    const prefBoost = mem.category === 'User preference' ? 1.1 : 0;
     const ageDays = Math.max(0, (now - (mem.updatedAt || now)) / 86400000);
     const recencyBoost = Math.max(0, 1 - ageDays / 30);
     return { mem, score: overlap + prefBoost + recencyBoost };
@@ -123,10 +116,6 @@ export function selectRelevantMemories(
   return scored.slice(0, limit).map((item) => item.mem);
 }
 
-/**
- * Keeps the most recent turns verbatim and compresses older turns into
- * a short, factual summary without inventing facts.
- */
 export function compactConversationMessages(
   messages: ChatMessage[],
   maxRecent = 12,
@@ -157,6 +146,12 @@ export function compactConversationMessages(
   return { recentMessages, olderSummary };
 }
 
+function isCreatorRelatedQuery(query: string): boolean {
+  return /\b(youtube|video|thumbnail|script|seo|upload|creator|channel|calendar|reminder|event|briefing|daily\s+task)\b/i.test(
+    query,
+  );
+}
+
 export function buildCreatorLifeContextSnippet(creatorLife: CreatorLifeState, todayIso: string): string {
   const openDaily = creatorLife.dailyTasks.filter((t) => t.status !== 'completed');
   const openCreator = creatorLife.creatorTasks.filter((t) => t.status !== 'completed');
@@ -165,17 +160,15 @@ export function buildCreatorLifeContextSnippet(creatorLife: CreatorLifeState, to
     .filter((c) => c.status !== 'completed' && c.date >= todayIso)
     .sort((a, b) => a.date.localeCompare(b.date))[0];
 
-  const lines: string[] = [
-    `CREATOR & DAILY LIFE SNAPSHOT (${todayIso}):`,
-    `- Niche: ${creatorLife.creatorProfile.niche || 'General'} | Channel: ${creatorLife.creatorProfile.channelName || 'Creator Channel'}`,
-    `- Open Daily Tasks: ${openDaily.length} (e.g. ${openDaily.slice(0, 3).map((t) => `"${t.title}"`).join(', ') || 'None'})`,
+  return [
+    `PRODUCTIVITY & CREATOR SNAPSHOT (${todayIso}):`,
+    `- Open Daily Tasks: ${openDaily.length} (${openDaily.slice(0, 3).map((t) => `"${t.title}"`).join(', ') || 'None'})`,
     `- Open Creator Tasks: ${openCreator.length}`,
     `- Events Today: ${todayEvents.length}${todayEvents[0] ? ` (Next: ${todayEvents[0].title} at ${todayEvents[0].startTime})` : ''}`,
     nextUpload
       ? `- Next Scheduled Upload: "${nextUpload.title}" on ${nextUpload.date} (${nextUpload.stage})`
       : '- Next Scheduled Upload: None scheduled yet',
-  ];
-  return lines.join('\n');
+  ].join('\n');
 }
 
 export function buildJarvisSystemPrompt(params: {
@@ -184,7 +177,9 @@ export function buildJarvisSystemPrompt(params: {
   memories: MemoryItem[];
   memoryEnabled: boolean;
   includeStudyContext: boolean;
+  forceStudyContext?: boolean;
   study: StudyState;
+  digitalHabits?: DigitalHabitsState;
   creatorLife?: CreatorLifeState;
   activeContext: KyrosActiveContext;
   olderSummary?: string;
@@ -196,19 +191,21 @@ export function buildJarvisSystemPrompt(params: {
     memories,
     memoryEnabled,
     includeStudyContext,
+    forceStudyContext = false,
     study,
+    digitalHabits,
     creatorLife,
     activeContext,
     olderSummary,
     todayIso,
   } = params;
 
-  const name = studentName || 'Sir';
+  const name = studentName || 'there';
   const parts: string[] = [
-    `You are KYROS, a refined, calm, intelligent personal AI assistant inspired by JARVIS, assisting ${name}.`,
-    'Respond naturally and concisely so replies read cleanly and sound great when spoken aloud. Vary your openings naturally (e.g., "Right away.", "Done.", "Here is what I found.", or answer directly) instead of repeating "Certainly, Sir" on every turn.',
-    'Match the user’s language seamlessly across English, Hindi, and Hinglish while keeping a composed, respectful tone. Avoid excessive emojis or walls of text.',
-    'HONESTY RULE: Never claim an action executed, a live weather forecast loaded, or an external account synced unless verified by tool/data output. Never fabricate memories or test scores.',
+    `You are KYROS, a calm, sharp personal AI study and productivity assistant helping ${name}.`,
+    'Reply naturally in the same language as the user (English, Hindi, or Hinglish). Avoid repetitive "Sir", robotic catchphrases, or filler openings — get straight to clear, helpful answers.',
+    'Format math clearly using standard LaTeX ($...$ for inline, $$...$$ for display equations) and clean Markdown headings/lists when helpful.',
+    'HONESTY RULE: Never invent study hours, marks, syllabus progress, phone usage stats, or remembered facts. If data is missing or not connected, state that plainly and ask only for what is needed. Never shame or guilt-trip the student.',
   ];
 
   if (activeContext.lastOpenedApp || activeContext.lastTopic || activeContext.lastAction) {
@@ -220,7 +217,7 @@ export function buildJarvisSystemPrompt(params: {
       ctxLines.push(`- Last completed action: ${activeContext.lastAction}`);
     }
     if (activeContext.lastTopic) {
-      ctxLines.push(`- Recent focus/topic: ${activeContext.lastTopic}`);
+      ctxLines.push(`- Recent topic: ${activeContext.lastTopic}`);
     }
     parts.push(ctxLines.join('\n'));
   }
@@ -230,20 +227,22 @@ export function buildJarvisSystemPrompt(params: {
   }
 
   if (memoryEnabled && memories.length > 0) {
-    const relevant = selectRelevantMemories(query, memories, 6);
+    const relevant = selectRelevantMemories(query, memories, 5);
     if (relevant.length > 0) {
       parts.push(
-        'RELEVANT USER MEMORY:\n' +
+        'SAVED MEMORY (user-managed):\n' +
           relevant.map((m) => `- [${m.category}] ${m.title}: ${m.content}`).join('\n'),
       );
     }
   }
 
-  if (includeStudyContext) {
-    parts.push(buildStudyCoachContext(study, todayIso));
+  // Inject study intelligence ONLY when enabled AND genuinely relevant to the user's message (or explicitly launched from Study Coach)
+  if (includeStudyContext && (forceStudyContext || isStudyRelatedQuery(query))) {
+    parts.push(buildStudyCoachContext(study, todayIso, digitalHabits, query));
   }
 
-  if (creatorLife) {
+  // Inject creator/productivity context ONLY when relevant
+  if (creatorLife && isCreatorRelatedQuery(query)) {
     parts.push(buildCreatorLifeContextSnippet(creatorLife, todayIso));
   }
 

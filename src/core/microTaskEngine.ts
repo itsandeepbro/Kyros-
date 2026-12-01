@@ -276,7 +276,7 @@ Action args rules:
 - toggle_torch: { "enabled": true | false }
 - check_battery: {}
 - take_screenshot: {}
-- navigate: { "tab": "home" | "chat" | "study" | "study:planner" | "study:focus" | "files" | "more:settings" }
+- navigate: { "tab": "home" | "chat" | "study" | "study:planner" | "study:focus" | "study:performance" | "more:settings" }
 - start_study: { "subjectHint": "Maths" }
 - in_app_action: { "actionType": "youtube_subscribe" | "instagram_follow", "channel"?: "...", "username"?: "..." }
 - speak: { "text": "Brief JARVIS confirmation" }

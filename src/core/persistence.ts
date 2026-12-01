@@ -2,6 +2,7 @@ import type {
   ApiKeyVault,
   AppSettings,
   Conversation,
+  DigitalHabitsState,
   KyrosBackupPayload,
   KyrosShortcut,
   MemoryItem,
@@ -11,9 +12,10 @@ import type {
 } from '../types/kyros';
 import type { CreatorLifeState } from '../types/creatorLife';
 import { createInitialCreatorLifeState } from './dailyLifeAgents';
-import { addDaysIso, getTodayIso } from './studyLogic';
+import { createInitialDigitalHabitsState } from './digitalHabits';
+import { createIdleActiveTimer, getTodayIso } from './studyLogic';
 
-export const KYROS_SCHEMA_VERSION = 2;
+export const KYROS_SCHEMA_VERSION = 3;
 const DB_NAME = 'kyros_command_center_db';
 const DB_STORE = 'state_snapshots';
 const LOCAL_STORAGE_KEY = 'kyros_state_v1';
@@ -21,6 +23,7 @@ const LOCAL_STORAGE_KEY = 'kyros_state_v1';
 export interface PersistedAppState {
   schemaVersion: number;
   study: StudyState;
+  digitalHabits: DigitalHabitsState;
   conversations: Conversation[];
   files: WorkspaceFile[];
   memories: MemoryItem[];
@@ -34,82 +37,87 @@ export function createInitialSeedState(now: Date = new Date()): PersistedAppStat
   const today = getTodayIso(now);
   const nowTs = now.getTime();
 
+  // Confirmed CBSE Class 10 baseline subjects (editable/extensible by the student)
   const subjects = [
-    { id: 'sub-maths', name: 'Mathematics', color: 'cyan' as const, icon: 'Sigma', targetHoursPerWeek: 10 },
-    { id: 'sub-science', name: 'Science', color: 'emerald' as const, icon: 'FlaskConical', targetHoursPerWeek: 9 },
-    { id: 'sub-sst', name: 'Social Science', color: 'amber' as const, icon: 'Globe2', targetHoursPerWeek: 7 },
-    { id: 'sub-english', name: 'English', color: 'violet' as const, icon: 'BookOpen', targetHoursPerWeek: 5 },
-    { id: 'sub-hindi', name: 'Hindi', color: 'rose' as const, icon: 'Languages', targetHoursPerWeek: 4 },
+    { id: 'sub-maths', name: 'Mathematics', color: 'cyan' as const, icon: 'Sigma', targetHoursPerWeek: 0 },
+    { id: 'sub-science', name: 'Science', color: 'emerald' as const, icon: 'FlaskConical', targetHoursPerWeek: 0 },
+    { id: 'sub-sst', name: 'Social Science', color: 'amber' as const, icon: 'Globe2', targetHoursPerWeek: 0 },
+    { id: 'sub-english', name: 'English', color: 'violet' as const, icon: 'BookOpen', targetHoursPerWeek: 0 },
+    { id: 'sub-hindi', name: 'Hindi', color: 'rose' as const, icon: 'Languages', targetHoursPerWeek: 0 },
   ];
 
+  // Unstarted sample chapters clearly marked Not Started with zero fabricated completion, marks, or mastery
   const chapters = [
     {
       id: 'ch-math-quad',
       subjectId: 'sub-maths',
       title: 'Quadratic Equations',
       topics: [
-        { id: 't-q1', title: 'Standard form & factorization', completed: true },
-        { id: 't-q2', title: 'Quadratic formula & discriminant', completed: true },
-        { id: 't-q3', title: 'Nature of roots word problems', completed: false },
+        { id: 't-q1', title: 'Standard form & factorization', completed: false, status: 'not_started' as const },
+        { id: 't-q2', title: 'Quadratic formula & discriminant', completed: false, status: 'not_started' as const },
+        { id: 't-q3', title: 'Nature of roots word problems', completed: false, status: 'not_started' as const },
       ],
-      stages: { C: true, N: true, Q: true, T: false, R: false },
-      difficulty: 'Hard' as const,
-      confidence: 3,
+      stages: { C: false, N: false, Q: false, T: false, R: false },
+      status: 'not_started' as const,
+      mastered: false,
+      difficulty: 'Medium' as const,
+      confidence: 0,
       priority: 'High' as const,
-      notes: 'Watch sign errors when evaluating b² - 4ac for negative coefficients.',
-      nextRevisionDue: today,
-      revisionCount: 1,
+      notes: '',
+      revisionCount: 0,
     },
     {
       id: 'ch-math-trig',
       subjectId: 'sub-maths',
       title: 'Introduction to Trigonometry',
       topics: [
-        { id: 't-tr1', title: 'Trigonometric ratios table', completed: true },
-        { id: 't-tr2', title: 'Trigonometric identities proofs', completed: true },
-        { id: 't-tr3', title: 'Heights & distances applications', completed: true },
+        { id: 't-tr1', title: 'Trigonometric ratios table', completed: false, status: 'not_started' as const },
+        { id: 't-tr2', title: 'Trigonometric identities proofs', completed: false, status: 'not_started' as const },
+        { id: 't-tr3', title: 'Heights & distances applications', completed: false, status: 'not_started' as const },
       ],
-      stages: { C: true, N: true, Q: true, T: true, R: false },
-      difficulty: 'Hard' as const,
-      confidence: 2,
-      priority: 'High' as const,
-      notes: 'Rehearse sin²θ + cos²θ transformations before pre-board.',
-      nextRevisionDue: today,
-      revisionCount: 2,
-    },
-    {
-      id: 'ch-sci-life',
-      subjectId: 'sub-science',
-      title: 'Life Processes',
-      topics: [
-        { id: 't-lp1', title: 'Autotrophic & heterotrophic nutrition', completed: true },
-        { id: 't-lp2', title: 'Human respiratory & circulatory pathways', completed: true },
-        { id: 't-lp3', title: 'Excretion in nephrons', completed: true },
-      ],
-      stages: { C: true, N: true, Q: true, T: true, R: true },
+      stages: { C: false, N: false, Q: false, T: false, R: false },
+      status: 'not_started' as const,
+      mastered: false,
       difficulty: 'Medium' as const,
-      confidence: 4,
-      priority: 'Medium' as const,
-      notes: 'Practice labeled heart and nephron diagrams.',
-      lastRevisedAt: nowTs - 86400000 * 2,
-      nextRevisionDue: addDaysIso(today, 5),
-      revisionCount: 3,
+      confidence: 0,
+      priority: 'High' as const,
+      notes: '',
+      revisionCount: 0,
     },
     {
       id: 'ch-sci-elec',
       subjectId: 'sub-science',
       title: 'Electricity',
       topics: [
-        { id: 't-el1', title: "Ohm's law & resistivity", completed: true },
-        { id: 't-el2', title: 'Series and parallel resistor networks', completed: false },
-        { id: 't-el3', title: 'Electric power & Joule heating', completed: false },
+        { id: 't-el1', title: "Ohm's law & resistivity", completed: false, status: 'not_started' as const },
+        { id: 't-el2', title: 'Series and parallel resistor networks', completed: false, status: 'not_started' as const },
+        { id: 't-el3', title: 'Electric power & Joule heating', completed: false, status: 'not_started' as const },
       ],
-      stages: { C: true, N: true, Q: false, T: false, R: false },
-      difficulty: 'Hard' as const,
-      confidence: 2,
+      stages: { C: false, N: false, Q: false, T: false, R: false },
+      status: 'not_started' as const,
+      mastered: false,
+      difficulty: 'Medium' as const,
+      confidence: 0,
       priority: 'High' as const,
-      notes: 'Need more numerical practice on mixed parallel-series circuits.',
-      nextRevisionDue: today,
+      notes: '',
+      revisionCount: 0,
+    },
+    {
+      id: 'ch-sci-life',
+      subjectId: 'sub-science',
+      title: 'Life Processes',
+      topics: [
+        { id: 't-lp1', title: 'Autotrophic & heterotrophic nutrition', completed: false, status: 'not_started' as const },
+        { id: 't-lp2', title: 'Human respiratory & circulatory pathways', completed: false, status: 'not_started' as const },
+        { id: 't-lp3', title: 'Excretion in nephrons', completed: false, status: 'not_started' as const },
+      ],
+      stages: { C: false, N: false, Q: false, T: false, R: false },
+      status: 'not_started' as const,
+      mastered: false,
+      difficulty: 'Medium' as const,
+      confidence: 0,
+      priority: 'Medium' as const,
+      notes: '',
       revisionCount: 0,
     },
     {
@@ -117,287 +125,76 @@ export function createInitialSeedState(now: Date = new Date()): PersistedAppStat
       subjectId: 'sub-sst',
       title: 'The Rise of Nationalism in Europe',
       topics: [
-        { id: 't-eu1', title: 'French Revolution & Napoleonic Code', completed: true },
-        { id: 't-eu2', title: 'Unification of Germany and Italy', completed: false },
-        { id: 't-eu3', title: 'Balkan tensions & allegory', completed: false },
+        { id: 't-eu1', title: 'French Revolution & Napoleonic Code', completed: false, status: 'not_started' as const },
+        { id: 't-eu2', title: 'Unification of Germany and Italy', completed: false, status: 'not_started' as const },
       ],
-      stages: { C: true, N: false, Q: false, T: false, R: false },
+      stages: { C: false, N: false, Q: false, T: false, R: false },
+      status: 'not_started' as const,
+      mastered: false,
       difficulty: 'Medium' as const,
-      confidence: 3,
+      confidence: 0,
       priority: 'Medium' as const,
-      notes: 'Create timeline flashcards for 1815, 1848, 1861, and 1871.',
-      nextRevisionDue: addDaysIso(today, 2),
+      notes: '',
       revisionCount: 0,
     },
-    {
-      id: 'ch-eng-letter',
-      subjectId: 'sub-english',
-      title: 'A Letter to God & Analytical Writing',
-      topics: [
-        { id: 't-en1', title: 'Theme & irony summary', completed: true },
-        { id: 't-en2', title: 'Extract-based comprehension', completed: true },
-      ],
-      stages: { C: true, N: true, Q: true, T: true, R: true },
-      difficulty: 'Easy' as const,
-      confidence: 5,
-      priority: 'Low' as const,
-      notes: 'Focus on crisp paragraph transitions.',
-      nextRevisionDue: addDaysIso(today, 10),
-      revisionCount: 2,
-    },
-    {
-      id: 'ch-hin-surdas',
-      subjectId: 'sub-hindi',
-      title: 'Surdas ke Pad',
-      topics: [
-        { id: 't-hi1', title: 'Bhavarth & poetic devices', completed: true },
-        { id: 't-hi2', title: 'NCERT textbook exercises', completed: false },
-      ],
-      stages: { C: true, N: true, Q: false, T: false, R: false },
-      difficulty: 'Medium' as const,
-      confidence: 3,
-      priority: 'Medium' as const,
-      notes: 'Revise Brajbhasha key vocabulary.',
-      nextRevisionDue: addDaysIso(today, 3),
-      revisionCount: 1,
-    },
   ];
 
-  const tasks = [
-    {
-      id: 'task-1',
-      title: 'Quadratic Equations Practice Set',
-      subjectId: 'sub-maths',
-      chapterId: 'ch-math-quad',
-      category: 'Question practice' as const,
-      date: today,
-      estimatedMinutes: 60,
-      actualMinutes: 0,
-      priority: 'High' as const,
-      status: 'pending' as const,
-      reminderTime: '18:30',
-      notes: 'Solve 12 PYQ discriminant & word problems.',
-      createdBy: 'user' as const,
-    },
-    {
-      id: 'task-2',
-      title: 'Read Nationalism in Europe (NCERT)',
-      subjectId: 'sub-sst',
-      chapterId: 'ch-sst-eur',
-      category: 'NCERT reading' as const,
-      date: today,
-      estimatedMinutes: 45,
-      actualMinutes: 0,
-      priority: 'Medium' as const,
-      status: 'pending' as const,
-      reminderTime: '20:00',
-      notes: 'Highlight unification dates and key leaders.',
-      createdBy: 'user' as const,
-    },
-    {
-      id: 'task-3',
-      title: 'Revise Trigonometry Identities',
-      subjectId: 'sub-maths',
-      chapterId: 'ch-math-trig',
-      category: 'Revision' as const,
-      date: today,
-      estimatedMinutes: 30,
-      actualMinutes: 0,
-      priority: 'High' as const,
-      status: 'pending' as const,
-      notes: 'Rapid flashcard recall + 5 identity proofs.',
-      createdBy: 'kyros' as const,
-    },
-    {
-      id: 'task-4',
-      title: 'Life Processes Diagram Review',
-      subjectId: 'sub-science',
-      chapterId: 'ch-sci-life',
-      category: 'Revision' as const,
-      date: today,
-      estimatedMinutes: 45,
-      actualMinutes: 45,
-      priority: 'Medium' as const,
-      status: 'completed' as const,
-      createdBy: 'user' as const,
-    },
-    {
-      id: 'task-5',
-      title: 'Electricity Circuit Numericals',
-      subjectId: 'sub-science',
-      chapterId: 'ch-sci-elec',
-      category: 'PYQs' as const,
-      date: addDaysIso(today, 1),
-      estimatedMinutes: 50,
-      actualMinutes: 0,
-      priority: 'High' as const,
-      status: 'pending' as const,
-      createdBy: 'user' as const,
-    },
-  ];
-
-  const mistakes = [
-    {
-      id: 'mis-1',
-      questionTopic: 'Discriminant sign error in 2x² - 5x - 3 = 0',
-      subjectId: 'sub-maths',
-      chapterId: 'ch-math-quad',
-      mistakeType: 'Sign error' as const,
-      correctMethod: 'Write c = -3 explicitly before computing D = (-5)² - 4(2)(-3) = 25 + 24 = 49.',
-      personalNotes: 'Always wrap negative terms in parentheses during substitution.',
-      date: addDaysIso(today, -2),
-      retryDate: today,
-      retryStatus: 'pending' as const,
-      retryCount: 0,
-    },
-    {
-      id: 'mis-2',
-      questionTopic: 'Equivalent resistance of parallel resistors (forgot reciprocal)',
-      subjectId: 'sub-science',
-      chapterId: 'ch-sci-elec',
-      mistakeType: 'Formula forgotten' as const,
-      correctMethod: 'Compute 1/Rp = 1/R1 + 1/R2 and invert the final fraction to get Rp.',
-      personalNotes: 'Sanity check: Rp must always be smaller than the smallest branch resistor.',
-      date: addDaysIso(today, -1),
-      retryDate: addDaysIso(today, 1),
-      retryStatus: 'pending' as const,
-      retryCount: 1,
-    },
-  ];
-
+  // Confirmed exam milestone from user's academic profile: Pre-board on 14 December 2026
   const exams = [
     {
-      id: 'exam-preboard-math',
-      name: 'Mathematics Pre-Board',
-      date: addDaysIso(today, 21),
-      subjectIds: ['sub-maths'],
-      notes: 'Full syllabus NCERT + Exemplar + past 5 years PYQs.',
-    },
-    {
-      id: 'exam-sci-unit',
-      name: 'Science Mock Assessment',
-      date: addDaysIso(today, 12),
-      subjectIds: ['sub-science'],
-      notes: 'Focus on Electricity numericals and Life Processes diagrams.',
+      id: 'exam-preboard-2026',
+      name: 'Class 10 Pre-Board Examination',
+      date: '2026-12-14',
+      subjectIds: ['sub-maths', 'sub-science', 'sub-sst', 'sub-english', 'sub-hindi'],
+      notes: 'Confirmed pre-board target date. Edit or add subject-specific dates in Exam Planner.',
+      isPreBoard: true,
     },
   ];
 
-  const files: WorkspaceFile[] = [
-    {
-      id: 'file-1',
-      name: 'Quadratic_Formula_Sheet.md',
-      folder: 'Study Notes',
-      category: 'Notes',
-      mimeType: 'text/markdown',
-      sizeBytes: 428,
-      content:
-        '# Quadratic Equations — Quick Reference\n\n- Standard Form: `ax² + bx + c = 0` (a ≠ 0)\n- Discriminant: `D = b² - 4ac`\n- Roots: `x = (-b ± √D) / (2a)`\n\n## Nature of Roots\n1. `D > 0`: Two distinct real roots\n2. `D = 0`: Two equal real roots\n3. `D < 0`: No real roots\n',
-      createdAt: nowTs - 86400000 * 3,
-      updatedAt: nowTs - 3600000 * 5,
-      source: 'browser-workspace',
-    },
-    {
-      id: 'file-2',
-      name: 'Trigonometry_Identities.md',
-      folder: 'Study Notes',
-      category: 'Notes',
-      mimeType: 'text/markdown',
-      sizeBytes: 312,
-      content:
-        '# Core Trigonometric Identities\n\n- `sin²θ + cos²θ = 1`\n- `1 + tan²θ = sec²θ`\n- `1 + cot²θ = csc²θ`\n- `tan θ = sin θ / cos θ`\n',
-      createdAt: nowTs - 86400000 * 2,
-      updatedAt: nowTs - 3600000 * 2,
-      source: 'browser-workspace',
-    },
-    {
-      id: 'file-3',
-      name: 'PreBoard_PYQ_Checklist.txt',
-      folder: 'PYQs',
-      category: 'Documents',
-      mimeType: 'text/plain',
-      sizeBytes: 245,
-      content:
-        'CBSE Class 10 Pre-Board PYQ Plan:\n[x] 2024 Set 1 - Life Processes\n[ ] 2024 Set 2 - Quadratic Equations\n[ ] 2023 Set 1 - Electricity Numericals\n[ ] 2023 Set 3 - Nationalism in Europe\n',
-      createdAt: nowTs - 86400000,
-      updatedAt: nowTs - 1800000,
-      source: 'browser-workspace',
-    },
-  ];
+  const files: WorkspaceFile[] = [];
 
   const memories: MemoryItem[] = [
     {
       id: 'mem-1',
       category: 'Study preference',
-      title: 'C -> N -> Q -> T -> R Study Method',
-      content: 'Prefers tracking every chapter through Concept, NCERT, Questions, Test, and Revision stages.',
-      createdAt: nowTs - 86400000 * 5,
-      updatedAt: nowTs - 86400000 * 5,
-    },
-    {
-      id: 'mem-2',
-      category: 'User preference',
-      title: 'Communication Style',
-      content: 'Concise, calm, direct responses in JARVIS style without unnecessary filler or emojis.',
-      createdAt: nowTs - 86400000 * 4,
-      updatedAt: nowTs - 86400000 * 4,
-    },
-    {
-      id: 'mem-3',
-      category: 'Project context',
-      title: 'Hermes Bridge Isolation',
-      content: 'Hermes is an external agent. KYROS connects strictly via configurable read/delegate endpoints when available.',
-      createdAt: nowTs - 86400000 * 2,
-      updatedAt: nowTs - 86400000 * 2,
+      title: 'CBSE Class 10 Academic Goal',
+      content: 'Board: CBSE · Class 10 · Target: 95% · Pre-board date: 14 December 2026 · Morning school.',
+      createdAt: nowTs,
+      updatedAt: nowTs,
     },
   ];
 
   const shortcuts: KyrosShortcut[] = [
     {
       id: 'sc-briefing',
-      name: 'Morning Briefing',
-      description: 'Compile live study target, pending tasks, due revisions, and exam countdown.',
+      name: 'Daily Briefing',
+      description: 'Compile live study tasks, revisions due, exam countdown, and recorded focus time.',
       command: 'Morning briefing',
       category: 'Briefing',
       riskLevel: 'T0',
     },
     {
       id: 'sc-focus',
-      name: 'Start Study Session',
-      description: 'Launch distraction-free Focus Room with your highest-priority task.',
+      name: 'Start Study Timer',
+      description: 'Open Study Timer to start a verified focused study session.',
       command: 'Start study session',
       category: 'Study',
       riskLevel: 'T1',
     },
     {
       id: 'sc-tasks',
-      name: 'Show Pending Tasks',
-      description: 'Open today’s Study Planner filtered to active tasks.',
+      name: 'Open Study Planner',
+      description: 'View today’s adaptive study tasks and missed-task recovery.',
       command: "Show today's tasks",
       category: 'Study',
       riskLevel: 'T0',
     },
     {
       id: 'sc-summary',
-      name: 'Daily Study Summary',
-      description: 'Compute real completion stats from saved syllabus and tasks.',
+      name: 'Daily Performance Summary',
+      description: 'Review verified study hours and completion metrics from saved records.',
       command: 'Daily study summary',
       category: 'Study',
-      riskLevel: 'T0',
-    },
-    {
-      id: 'sc-storage',
-      name: 'Check Storage',
-      description: 'Inspect browser workspace quota and saved file footprint.',
-      command: 'Check my storage',
-      category: 'System',
-      riskLevel: 'T0',
-    },
-    {
-      id: 'sc-hermes',
-      name: 'Connect to Hermes',
-      description: 'Run capability discovery and health check on configured Hermes bridge.',
-      command: 'Connect to Hermes',
-      category: 'System',
       riskLevel: 'T0',
     },
   ];
@@ -405,17 +202,22 @@ export function createInitialSeedState(now: Date = new Date()): PersistedAppStat
   const conversations: Conversation[] = [
     {
       id: 'conv-welcome',
-      title: 'KYROS Command Briefing',
-      createdAt: nowTs - 3600000,
-      updatedAt: nowTs - 3600000,
+      title: 'KYROS Study & Command Chat',
+      createdAt: nowTs,
+      updatedAt: nowTs,
       provider: 'gemini',
       messages: [
         {
           id: 'msg-init-1',
           role: 'assistant',
-          content:
-            'All local subsystems are online. Your Study Manager is synced with 3 pending tasks for today and 3 chapters due for revision. How may I assist you?',
-          timestamp: nowTs - 3600000,
+          content: [
+            '### Ready to assist',
+            '',
+            'Your **CBSE Class 10** academic profile is prefilled with your confirmed details (`Pre-board: 14 Dec 2026`, `School: Morning`, `Target: 95%`). You can confirm your study windows and update chapter progress anytime in the **Study** tab.',
+            '',
+            'Ask me anything — study concepts with math equations (e.g. $x = \\frac{-b \\pm \\sqrt{b^2 - 4ac}}{2a}$), revision planning, or daily tasks.',
+          ].join('\n'),
+          timestamp: nowTs,
           provider: 'direct',
         },
       ],
@@ -425,23 +227,13 @@ export function createInitialSeedState(now: Date = new Date()): PersistedAppStat
   const history: TaskHistoryEntry[] = [
     {
       id: 'hist-init-1',
-      category: 'study',
-      title: 'Completed: Life Processes Diagram Review',
-      detail: '45 min logged toward daily study target.',
-      riskLevel: 'T1',
-      status: 'success',
-      timestamp: nowTs - 1200000,
-      durationMs: 12,
-    },
-    {
-      id: 'hist-init-2',
       category: 'system',
-      title: 'KYROS Local Workspace Initialized',
-      detail: 'Local-first storage verified and schema v1 mounted.',
+      title: 'KYROS Local Workspace Ready',
+      detail: 'Local-first IndexedDB storage initialized.',
       riskLevel: 'T0',
       status: 'success',
-      timestamp: nowTs - 3600000,
-      durationMs: 28,
+      timestamp: nowTs,
+      durationMs: 12,
     },
   ];
 
@@ -450,7 +242,7 @@ export function createInitialSeedState(now: Date = new Date()): PersistedAppStat
     reducedMotion: false,
     memoryEnabled: true,
     notificationsEnabled: false,
-    showRightActivityPanel: true,
+    showRightActivityPanel: false,
     providers: {
       activeProvider: 'gemini',
       geminiModel: 'gemini-3.5-flash-lite',
@@ -485,12 +277,12 @@ export function createInitialSeedState(now: Date = new Date()): PersistedAppStat
       micHardDisabled: false,
       language: 'en-IN',
       speechRate: 1.0,
-      sttProvider: 'whisper-base',
-      whisperModelId: 'onnx-community/whisper-base',
+      sttProvider: 'browser',
       ttsProvider: 'elevenlabs',
       elevenLabsVoiceId: 'JBFqnCBsd6RMkjVDRZzb',
       geminiTtsVoice: 'Kore',
       geminiTtsModel: 'gemini-3.8-flash-lite-tts',
+      openSourceTtsPreset: 'kyros-clear',
       ttsFallbackToDevice: true,
     },
   };
@@ -503,30 +295,32 @@ export function createInitialSeedState(now: Date = new Date()): PersistedAppStat
         className: 'Class 10',
         board: 'CBSE',
         academicYear: '2026–27',
-        dailyTargetMinutes: 360,
+        syllabusVersion: 'User-managed CBSE Class 10',
+        preBoardDate: '2026-12-14',
+        schoolTiming: 'Morning',
+        schoolHours: '',
+        academicTargetPercent: 95,
+        profileConfirmed: false,
+        dailyTargetMinutes: 0,
+        preferredSessionMinutes: 45,
+        breakMinutes: 10,
+        rescheduleMode: 'recommend',
+        availableStudyWindows: [],
+        constraintsNotes: '',
         revisionIntervalsDays: [1, 3, 7, 14, 30],
         aiCoachPermission: true,
       },
       subjects,
       chapters,
-      tasks,
-      mistakes,
+      tasks: [],
+      mistakes: [],
       revisionHistory: [],
       tests: [],
-      focusSessions: [
-        {
-          id: 'fs-1',
-          taskId: 'task-4',
-          taskTitle: 'Life Processes Diagram Review',
-          subjectId: 'sub-science',
-          durationMinutes: 45,
-          mode: 'focus',
-          completedAt: nowTs - 1200000,
-          completed: true,
-        },
-      ],
+      focusSessions: [],
+      activeTimer: createIdleActiveTimer(45),
       exams,
     },
+    digitalHabits: createInitialDigitalHabitsState(),
     conversations,
     files,
     memories,
@@ -557,17 +351,87 @@ function openDatabase(): Promise<IDBDatabase | null> {
   });
 }
 
+/**
+ * Non-destructive migration preserving every existing user record (study, history, files, conversations, memories, settings).
+ */
 export function migrateState(raw: unknown): PersistedAppState {
   const seed = createInitialSeedState();
   if (!raw || typeof raw !== 'object') return seed;
   const obj = raw as Partial<PersistedAppState>;
+
+  const mergedProfile = {
+    ...seed.study.profile,
+    ...(obj.study?.profile || {}),
+    preBoardDate: obj.study?.profile?.preBoardDate || seed.study.profile.preBoardDate,
+    schoolTiming: obj.study?.profile?.schoolTiming || seed.study.profile.schoolTiming,
+    academicTargetPercent:
+      typeof obj.study?.profile?.academicTargetPercent === 'number'
+        ? obj.study.profile.academicTargetPercent
+        : seed.study.profile.academicTargetPercent,
+    availableStudyWindows: Array.isArray(obj.study?.profile?.availableStudyWindows)
+      ? obj.study.profile.availableStudyWindows
+      : seed.study.profile.availableStudyWindows,
+    rescheduleMode: obj.study?.profile?.rescheduleMode || seed.study.profile.rescheduleMode,
+  };
+
+  const mergedExams = Array.isArray(obj.study?.exams) ? obj.study.exams : seed.study.exams;
+  const hasPreBoard = mergedExams.some((e) => e.id === 'exam-preboard-2026' || e.isPreBoard || /pre-?board/i.test(e.name));
+  const finalExams =
+    hasPreBoard || mergedExams.length > 0
+      ? mergedExams
+      : seed.study.exams;
+
+  const mergedActiveTimer = obj.study?.activeTimer
+    ? {
+        ...seed.study.activeTimer,
+        ...obj.study.activeTimer,
+      }
+    : seed.study.activeTimer;
+
+  const mergedStudy: StudyState = obj.study
+    ? {
+        ...seed.study,
+        ...obj.study,
+        profile: mergedProfile,
+        subjects: Array.isArray(obj.study.subjects) ? obj.study.subjects : seed.study.subjects,
+        chapters: Array.isArray(obj.study.chapters) ? obj.study.chapters : seed.study.chapters,
+        tasks: Array.isArray(obj.study.tasks) ? obj.study.tasks : [],
+        mistakes: Array.isArray(obj.study.mistakes) ? obj.study.mistakes : [],
+        revisionHistory: Array.isArray(obj.study.revisionHistory) ? obj.study.revisionHistory : [],
+        tests: Array.isArray(obj.study.tests) ? obj.study.tests : [],
+        focusSessions: Array.isArray(obj.study.focusSessions) ? obj.study.focusSessions : [],
+        activeTimer: mergedActiveTimer,
+        exams: finalExams,
+      }
+    : seed.study;
+
+  const mergedDigitalHabits: DigitalHabitsState = obj.digitalHabits
+    ? {
+        ...seed.digitalHabits,
+        ...obj.digitalHabits,
+        customCategories: {
+          ...seed.digitalHabits.customCategories,
+          ...(obj.digitalHabits.customCategories || {}),
+        },
+        dailySummaries: Array.isArray(obj.digitalHabits.dailySummaries)
+          ? obj.digitalHabits.dailySummaries
+          : [],
+        aiReports: Array.isArray(obj.digitalHabits.aiReports) ? obj.digitalHabits.aiReports : [],
+      }
+    : seed.digitalHabits;
+
   return {
     schemaVersion: KYROS_SCHEMA_VERSION,
-    study: obj.study ? { ...seed.study, ...obj.study, profile: { ...seed.study.profile, ...obj.study.profile } } : seed.study,
-    conversations: Array.isArray(obj.conversations) && obj.conversations.length > 0 ? obj.conversations : seed.conversations,
+    study: mergedStudy,
+    digitalHabits: mergedDigitalHabits,
+    conversations:
+      Array.isArray(obj.conversations) && obj.conversations.length > 0
+        ? obj.conversations
+        : seed.conversations,
     files: Array.isArray(obj.files) ? obj.files : seed.files,
     memories: Array.isArray(obj.memories) ? obj.memories : seed.memories,
-    shortcuts: Array.isArray(obj.shortcuts) && obj.shortcuts.length > 0 ? obj.shortcuts : seed.shortcuts,
+    shortcuts:
+      Array.isArray(obj.shortcuts) && obj.shortcuts.length > 0 ? obj.shortcuts : seed.shortcuts,
     history: Array.isArray(obj.history) ? obj.history : seed.history,
     settings: obj.settings
       ? {
@@ -577,7 +441,8 @@ export function migrateState(raw: unknown): PersistedAppState {
             ...seed.settings.providers,
             ...(obj.settings.providers || {}),
             geminiModel:
-              !obj.settings.providers?.geminiModel || obj.settings.providers.geminiModel === 'gemini-3.1-flash-lite'
+              !obj.settings.providers?.geminiModel ||
+              obj.settings.providers.geminiModel === 'gemini-3.1-flash-lite'
                 ? 'gemini-3.5-flash-lite'
                 : obj.settings.providers.geminiModel,
             timeoutSeconds: Math.max(20, Number(obj.settings.providers?.timeoutSeconds) || 25),
@@ -586,7 +451,6 @@ export function migrateState(raw: unknown): PersistedAppState {
           needle3: {
             ...seed.settings.needle3,
             ...(obj.settings.needle3 || {}),
-            // Strip legacy localhost server defaults so Needle 3 runs 100% in-app offline
             baseUrl:
               obj.settings.needle3?.baseUrl === 'http://127.0.0.1:8081'
                 ? ''
@@ -606,7 +470,12 @@ export function migrateState(raw: unknown): PersistedAppState {
                 ? Boolean(obj.settings.artemis.autoApproveSafeActions)
                 : true,
           },
-          voice: { ...seed.settings.voice, ...(obj.settings.voice || {}) },
+          voice: {
+            ...seed.settings.voice,
+            ...(obj.settings.voice || {}),
+            sttProvider: 'browser',
+            openSourceTtsPreset: obj.settings.voice?.openSourceTtsPreset || 'kyros-clear',
+          },
         }
       : seed.settings,
     creatorLife: obj.creatorLife
@@ -622,15 +491,28 @@ export function migrateState(raw: unknown): PersistedAppState {
             ...(obj.creatorLife.briefingSettings || {}),
           },
           ideas: Array.isArray(obj.creatorLife.ideas) ? obj.creatorLife.ideas : [],
-          videoProjects: Array.isArray(obj.creatorLife.videoProjects) ? obj.creatorLife.videoProjects : [],
-          contentCalendar: Array.isArray(obj.creatorLife.contentCalendar) ? obj.creatorLife.contentCalendar : [],
-          creatorTasks: Array.isArray(obj.creatorLife.creatorTasks) ? obj.creatorLife.creatorTasks : [],
-          dailyTasks: Array.isArray(obj.creatorLife.dailyTasks) ? obj.creatorLife.dailyTasks : [],
-          calendarEvents: Array.isArray(obj.creatorLife.calendarEvents) ? obj.creatorLife.calendarEvents : [],
+          videoProjects: Array.isArray(obj.creatorLife.videoProjects)
+            ? obj.creatorLife.videoProjects
+            : [],
+          contentCalendar: Array.isArray(obj.creatorLife.contentCalendar)
+            ? obj.creatorLife.contentCalendar
+            : [],
+          creatorTasks: Array.isArray(obj.creatorLife.creatorTasks)
+            ? obj.creatorLife.creatorTasks
+            : [],
+          dailyTasks: Array.isArray(obj.creatorLife.dailyTasks)
+            ? obj.creatorLife.dailyTasks
+            : [],
+          calendarEvents: Array.isArray(obj.creatorLife.calendarEvents)
+            ? obj.creatorLife.calendarEvents
+            : [],
           reminders: Array.isArray(obj.creatorLife.reminders) ? obj.creatorLife.reminders : [],
-          briefingHistory: Array.isArray(obj.creatorLife.briefingHistory) ? obj.creatorLife.briefingHistory : [],
+          briefingHistory: Array.isArray(obj.creatorLife.briefingHistory)
+            ? obj.creatorLife.briefingHistory
+            : [],
           connectedAccounts:
-            Array.isArray(obj.creatorLife.connectedAccounts) && obj.creatorLife.connectedAccounts.length > 0
+            Array.isArray(obj.creatorLife.connectedAccounts) &&
+            obj.creatorLife.connectedAccounts.length > 0
               ? obj.creatorLife.connectedAccounts
               : seed.creatorLife.connectedAccounts,
           missions: Array.isArray(obj.creatorLife.missions) ? obj.creatorLife.missions : [],
@@ -643,7 +525,6 @@ export function migrateState(raw: unknown): PersistedAppState {
 }
 
 export async function loadPersistedState(): Promise<PersistedAppState> {
-  // Fast check from localStorage first, then verify IndexedDB
   try {
     const db = await openDatabase();
     if (db) {
@@ -704,6 +585,7 @@ export function serializeBackup(state: PersistedAppState, apiKeys?: ApiKeyVault)
     schemaVersion: KYROS_SCHEMA_VERSION,
     exportedAt: new Date().toISOString(),
     study: state.study,
+    digitalHabits: state.digitalHabits,
     conversations: state.conversations,
     files: state.files,
     memories: state.memories,

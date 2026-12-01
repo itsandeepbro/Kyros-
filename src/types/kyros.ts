@@ -4,12 +4,13 @@ export type PrimaryNavTab =
   | 'home'
   | 'chat'
   | 'study'
-  | 'terminal'
-  | 'files'
   | 'more';
 
 export type MoreSubView =
   | 'hub'
+  | 'profile_goals'
+  | 'appearance'
+  | 'privacy_permissions'
   | 'command_center'
   | 'creator_studio'
   | 'content_calendar'
@@ -24,7 +25,6 @@ export type MoreSubView =
   | 'skills'
   | 'memory'
   | 'automations'
-  | 'history'
   | 'monitor'
   | 'settings';
 
@@ -33,10 +33,11 @@ export type StudySubTab =
   | 'planner'
   | 'syllabus'
   | 'revision'
-  | 'mistakes'
-  | 'analytics'
+  | 'tests'
+  | 'performance'
   | 'focus'
   | 'exams'
+  | 'habits'
   | 'coach';
 
 export type KyrosCoreState =
@@ -91,6 +92,37 @@ export interface TaskHistoryEntry {
   durationMs: number;
 }
 
+export interface ChatAttachment {
+  id: string;
+  name: string;
+  mimeType: string;
+  sizeBytes: number;
+  previewUrl?: string;
+  textExcerpt?: string;
+}
+
+export interface ChatToolCard {
+  id: string;
+  action: string;
+  status: 'running' | 'success' | 'failed';
+  summary: string;
+  detail?: string;
+}
+
+export interface ChatSourceCard {
+  title: string;
+  url: string;
+  snippet?: string;
+}
+
+export interface ChatErrorInfo {
+  code: string;
+  title: string;
+  summary: string;
+  retryable: boolean;
+  diagnostic?: string;
+}
+
 export interface ChatMessage {
   id: string;
   role: 'user' | 'assistant' | 'system';
@@ -99,7 +131,13 @@ export interface ChatMessage {
   provider?: AIProviderId | 'hermes' | 'direct';
   model?: string;
   error?: string;
+  errorInfo?: ChatErrorInfo;
   streaming?: boolean;
+  stopped?: boolean;
+  feedback?: 'helpful' | 'not_helpful';
+  attachments?: ChatAttachment[];
+  toolCards?: ChatToolCard[];
+  sources?: ChatSourceCard[];
 }
 
 export interface Conversation {
@@ -111,7 +149,7 @@ export interface Conversation {
   messages: ChatMessage[];
 }
 
-// --- Study Manager Types ---
+// --- Unified Study Intelligence Types ---
 export interface StudyStageProgress {
   C: boolean; // Concept
   N: boolean; // NCERT
@@ -123,10 +161,26 @@ export interface StudyStageProgress {
 export type DifficultyLevel = 'Easy' | 'Medium' | 'Hard';
 export type PriorityLevel = 'Low' | 'Medium' | 'High';
 
+export type SyllabusItemStatus =
+  | 'not_started'
+  | 'in_progress'
+  | 'completed'
+  | 'needs_revision'
+  | 'test_pending';
+
 export interface TopicItem {
   id: string;
   title: string;
   completed: boolean;
+  status?: SyllabusItemStatus;
+  mastered?: boolean;
+  masteryEvidence?: string;
+  startedAt?: string; // YYYY-MM-DD
+  completedAt?: string; // YYYY-MM-DD
+  lastRevisedAt?: string; // YYYY-MM-DD
+  nextRevisionDue?: string; // YYYY-MM-DD
+  confidence?: number; // 1-5 only if user-set
+  notes?: string;
 }
 
 export interface Chapter {
@@ -135,10 +189,15 @@ export interface Chapter {
   title: string;
   topics: TopicItem[];
   stages: StudyStageProgress;
+  status?: SyllabusItemStatus;
+  mastered?: boolean;
+  masteryEvidence?: string;
   difficulty: DifficultyLevel;
-  confidence: number; // 1-5
+  confidence: number; // 0 = unset, 1-5 user-set/updated
   priority: PriorityLevel;
   notes: string;
+  startedAt?: string; // YYYY-MM-DD
+  completedAt?: string; // YYYY-MM-DD
   lastRevisedAt?: number;
   nextRevisionDue?: string; // YYYY-MM-DD
   revisionCount: number;
@@ -162,17 +221,25 @@ export type StudyTaskCategory =
   | 'Mistake correction'
   | 'School homework';
 
+export type StudySessionType = 'learning' | 'practice' | 'revision' | 'test' | 'other';
+
 export interface StudyTask {
   id: string;
   title: string;
   subjectId: string;
   chapterId?: string;
+  topicId?: string;
   category: StudyTaskCategory;
   date: string; // YYYY-MM-DD
+  scheduledStart?: string; // HH:mm
+  scheduledEnd?: string; // HH:mm
   estimatedMinutes: number;
   actualMinutes: number;
   priority: PriorityLevel;
-  status: 'pending' | 'in_progress' | 'completed';
+  status: 'pending' | 'in_progress' | 'completed' | 'missed' | 'rescheduled';
+  reason?: string;
+  rescheduledFrom?: string;
+  rescheduledCount?: number;
   reminderTime?: string;
   notes?: string;
   createdBy: 'user' | 'kyros';
@@ -192,6 +259,8 @@ export interface MistakeEntry {
   questionTopic: string;
   subjectId: string;
   chapterId?: string;
+  topicId?: string;
+  testRecordId?: string;
   mistakeType: MistakeType;
   correctMethod: string;
   personalNotes: string;
@@ -204,11 +273,14 @@ export interface MistakeEntry {
 export interface RevisionLogEntry {
   id: string;
   chapterId: string;
+  topicId?: string;
   subjectId: string;
   completedAt: number;
   confidenceAfter: number;
   questionsSolved: number;
   nextDueDate: string;
+  notes?: string;
+  linkedTestId?: string;
 }
 
 export interface TestRecord {
@@ -217,12 +289,15 @@ export interface TestRecord {
   date: string; // YYYY-MM-DD
   subjectId: string;
   chapterIds: string[];
+  topicIds?: string[];
+  source?: 'quiz' | 'offline';
   maxMarks: number;
   obtainedMarks: number;
   timeTakenMinutes: number;
   totalQuestions: number;
   correctAnswers: number;
   mistakeNotes: string;
+  weakTopics?: string[];
 }
 
 export interface FocusSession {
@@ -230,10 +305,38 @@ export interface FocusSession {
   taskId?: string;
   taskTitle: string;
   subjectId?: string;
-  durationMinutes: number;
+  chapterId?: string;
+  topicId?: string;
+  sessionType?: StudySessionType;
+  plannedMinutes?: number;
+  durationMinutes: number; // actual verified focused minutes (excludes pauses)
+  pausedMinutes?: number;
+  interruptions?: number;
+  startedAt?: number;
   mode: 'focus' | 'break';
   completedAt: number;
   completed: boolean;
+  notes?: string;
+}
+
+export interface ActiveStudyTimerState {
+  id: string;
+  status: 'idle' | 'running' | 'paused';
+  mode: 'focus' | 'break';
+  sessionType: StudySessionType;
+  plannedMinutes: number;
+  selectedTaskId: string;
+  subjectId: string;
+  chapterId: string;
+  topicId: string;
+  startedAt: number | null;
+  lastResumedAt: number | null;
+  accumulatedFocusedMs: number;
+  pausedMs: number;
+  lastPausedAt: number | null;
+  interruptions: number;
+  notes: string;
+  finishedSessionId?: string; // guard against double-logging
 }
 
 export interface ExamItem {
@@ -242,14 +345,36 @@ export interface ExamItem {
   date: string; // YYYY-MM-DD
   subjectIds: string[];
   notes: string;
+  isPreBoard?: boolean;
 }
+
+export interface StudyWindow {
+  id: string;
+  label: string;
+  startTime: string; // HH:mm
+  endTime: string; // HH:mm
+  days: Array<'Mon' | 'Tue' | 'Wed' | 'Thu' | 'Fri' | 'Sat' | 'Sun'>;
+}
+
+export type RescheduleMode = 'adaptive' | 'manual' | 'recommend';
 
 export interface StudyProfile {
   studentName: string;
   className: string;
   board: string;
   academicYear: string;
-  dailyTargetMinutes: number;
+  syllabusVersion: string;
+  preBoardDate: string; // Confirmed: 2026-12-14
+  schoolTiming: 'Morning' | 'Afternoon' | 'Evening' | 'Flexible';
+  schoolHours: string; // Optional user-confirmed exact hours (empty until supplied)
+  academicTargetPercent: number; // Confirmed: 95
+  profileConfirmed: boolean;
+  dailyTargetMinutes: number; // 0 when user has not confirmed daily hours
+  preferredSessionMinutes: number;
+  breakMinutes: number;
+  rescheduleMode: RescheduleMode;
+  availableStudyWindows: StudyWindow[];
+  constraintsNotes: string;
   revisionIntervalsDays: number[];
   aiCoachPermission: boolean;
 }
@@ -263,10 +388,66 @@ export interface StudyState {
   revisionHistory: RevisionLogEntry[];
   tests: TestRecord[];
   focusSessions: FocusSession[];
+  activeTimer: ActiveStudyTimerState;
   exams: ExamItem[];
 }
 
-// --- Files Workspace Types ---
+// --- Digital Habits & Focus Intelligence Types ---
+export type AppUsageCategory =
+  | 'video'
+  | 'social'
+  | 'browser'
+  | 'games'
+  | 'study'
+  | 'productivity'
+  | 'other';
+
+export type UsagePermissionStatus =
+  | 'unknown'
+  | 'unsupported_web'
+  | 'denied'
+  | 'granted';
+
+export interface AppUsageEntry {
+  packageName: string;
+  appName: string;
+  category: AppUsageCategory;
+  foregroundMinutes: number;
+  studyWindowOverlapMinutes?: number;
+  launchCount?: number;
+}
+
+export interface AppUsageDailySummary {
+  date: string; // YYYY-MM-DD
+  totalForegroundMinutes: number;
+  studyWindowOverlapMinutes: number;
+  apps: AppUsageEntry[];
+  source: 'android_usage_stats';
+  syncedAt: number;
+}
+
+export interface DigitalHabitsAiReport {
+  id: string;
+  createdAt: number;
+  dateRangeStart: string;
+  dateRangeEnd: string;
+  provider: AIProviderId;
+  model: string;
+  markdown: string;
+}
+
+export interface DigitalHabitsState {
+  enabled: boolean;
+  shareWithAi: boolean;
+  permissionStatus: UsagePermissionStatus;
+  lastSyncedAt: number | null;
+  dateRangeDays: number;
+  customCategories: Record<string, AppUsageCategory>;
+  dailySummaries: AppUsageDailySummary[];
+  aiReports: DigitalHabitsAiReport[];
+}
+
+// --- Files Workspace Storage Types (Underlying storage preserved for attachments/notes) ---
 export interface WorkspaceFile {
   id: string;
   name: string;
@@ -274,7 +455,7 @@ export interface WorkspaceFile {
   category: 'Documents' | 'Images' | 'Notes' | 'Others';
   mimeType: string;
   sizeBytes: number;
-  content: string; // text or data URL for small previews
+  content: string;
   createdAt: number;
   updatedAt: number;
   trashedAt?: number;
@@ -345,20 +526,13 @@ export interface HermesStatus {
   };
 }
 
-export type TtsProviderId = 'elevenlabs' | 'gemini' | 'device';
+export type TtsProviderId = 'elevenlabs' | 'gemini' | 'opensource' | 'device';
 
-export type SttProviderId = 'whisper-base' | 'browser';
+export type SttProviderId = 'browser';
 
 export type GeminiTtsVoiceName = 'Puck' | 'Charon' | 'Kore' | 'Fenrir' | 'Zephyr';
 
-export interface WhisperModelStatus {
-  state: 'idle' | 'loading' | 'ready' | 'transcribing' | 'error';
-  progress: number;
-  modelId: string;
-  backend?: 'webgpu' | 'wasm' | 'server';
-  message: string;
-  updatedAt: number;
-}
+export type OpenSourceTtsPresetId = 'kyros-clear' | 'jarvis-deep' | 'bright' | 'warm';
 
 export type VoiceLifecycleState =
   | 'IDLE'
@@ -381,6 +555,11 @@ export interface TtsStatusSnapshot {
     defaultVoice: GeminiTtsVoiceName;
     voices: GeminiTtsVoiceName[];
   };
+  opensource?: {
+    configured: boolean;
+    engine: string;
+    presets: OpenSourceTtsPresetId[];
+  };
   activeDefault: TtsProviderId;
 }
 
@@ -398,11 +577,11 @@ export interface VoiceSettings {
   language: 'en-IN' | 'en-US' | 'hi-IN';
   speechRate: number;
   sttProvider?: SttProviderId;
-  whisperModelId?: string;
   ttsProvider?: TtsProviderId;
   elevenLabsVoiceId?: string;
   geminiTtsVoice?: GeminiTtsVoiceName;
   geminiTtsModel?: string;
+  openSourceTtsPreset?: OpenSourceTtsPresetId;
   ttsFallbackToDevice?: boolean;
 }
 
@@ -469,6 +648,7 @@ export interface KyrosBackupPayload {
   schemaVersion: number;
   exportedAt: string;
   study: StudyState;
+  digitalHabits?: DigitalHabitsState;
   conversations: Conversation[];
   files: WorkspaceFile[];
   memories: MemoryItem[];

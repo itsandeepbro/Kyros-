@@ -129,25 +129,27 @@ export function inspectDeviceCapabilities(bridgeConnected: boolean): DeviceCapab
     },
     {
       id: 'cap-voice-in',
-      name: 'Whisper Base & Voice Input',
-      description: 'On-device Whisper Base (onnx-community/whisper-base) + optional Web Speech recognition.',
-      availability: hasMicCapture || hasSpeechRec ? 'Available' : 'Unsupported',
+      name: 'Voice Input (Web Speech)',
+      description: 'Push-to-talk & optional wake-word recognition via browser Web Speech API.',
+      availability: hasSpeechRec ? 'Available' : 'Unsupported',
       riskLevel: 'T1',
       scope: 'Browser API',
-      detail: hasMicCapture
-        ? 'Microphone capture + Whisper Base (multilingual English/Hindi/Hinglish) ready.'
-        : hasSpeechRec
-          ? 'Web Speech API available (push-to-talk).'
-          : 'Microphone audio capture is not exposed in this runtime. Text input remains available.',
+      detail: hasSpeechRec
+        ? 'Web Speech API available (push-to-talk & wake word).'
+        : hasMicCapture
+          ? 'Microphone hardware detected; Web Speech API unavailable in this runtime. Text input remains available.'
+          : 'Voice recognition is not exposed in this runtime. Text input remains available.',
     },
     {
       id: 'cap-tts',
       name: 'Text-to-Speech Output',
-      description: 'Spoken assistant responses with configurable language and speech rate.',
-      availability: hasSpeechSynth ? 'Available' : 'Unsupported',
+      description: 'Cloud ElevenLabs/Gemini TTS, built-in Open-Source Offline TTS (SAM), and device voice.',
+      availability: 'Available',
       riskLevel: 'T0',
       scope: 'Browser API',
-      detail: hasSpeechSynth ? 'Browser SpeechSynthesis engine detected.' : 'SpeechSynthesis unavailable.',
+      detail: hasSpeechSynth
+        ? 'Open-Source Offline TTS + Browser SpeechSynthesis ready.'
+        : 'Open-Source Offline TTS (SAM WAV) active.',
     },
     {
       id: 'cap-clipboard',

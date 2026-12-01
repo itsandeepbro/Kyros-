@@ -1,30 +1,35 @@
 import React from 'react';
 import {
-  AlertTriangle,
-  BarChart3,
+  Activity,
   BookOpen,
   Calendar,
   CalendarClock,
+  ClipboardCheck,
   Flame,
   LayoutGrid,
   RotateCcw,
+  Smartphone,
   Sparkles,
 } from 'lucide-react';
+import type { RescheduleProposal } from '../core/studyLogic';
 import { StudyOverviewPanel, StudyPlannerPanel } from './study/StudyOverviewAndPlanner';
 import { StudyRevisionPanel, StudySyllabusPanel } from './study/StudySyllabusAndRevision';
 import {
-  StudyAnalyticsPanel,
   StudyExamsPanel,
-  StudyMistakesPanel,
+  StudyPerformanceMonitorPanel,
+  StudyTestsPanel,
 } from './study/StudyMistakesAndAnalytics';
 import {
   StudyCoachPanel,
+  StudyDigitalHabitsPanel,
   StudyFocusPanel,
-  type FocusTimerState,
 } from './study/StudyFocusAndCoach';
 import type {
+  ActiveStudyTimerState,
+  AppUsageCategory,
   Chapter,
   DifficultyLevel,
+  DigitalHabitsState,
   ExamItem,
   MistakeEntry,
   PriorityLevel,
@@ -34,22 +39,31 @@ import type {
   StudySubTab,
   StudyTask,
   Subject,
+  SyllabusItemStatus,
   TestRecord,
 } from '../types/kyros';
 
-interface StudyManagerViewProps {
+export interface StudyManagerViewProps {
   study: StudyState;
+  digitalHabits: DigitalHabitsState;
   activeTab: StudySubTab;
-  focusTimer: FocusTimerState;
+  timerNowMs: number;
+  isGeneratingHabitsReport: boolean;
   onSelectTab: (tab: StudySubTab) => void;
+  onOpenProfileSettings: () => void;
   onAddSubject: (name: string, color: Subject['color'], targetHours: number) => void;
   onAddTask: (task: Omit<StudyTask, 'id'>) => void;
   onToggleTask: (taskId: string) => void;
   onRescheduleTask: (taskId: string, newDate: string) => void;
   onDeleteTask: (taskId: string) => void;
+  onApplyGeneratedTasks: (tasks: Array<Omit<StudyTask, 'id'>>) => void;
+  onApplyMissedRecovery: (proposals: RescheduleProposal[]) => void;
   onUpdateProfile: (patch: Partial<StudyProfile>) => void;
   onToggleStage: (chapterId: string, stage: keyof StudyStageProgress) => void;
   onToggleTopic: (chapterId: string, topicId: string) => void;
+  onAddChapterTopic: (chapterId: string, topicTitle: string) => void;
+  onUpdateChapterStatus: (chapterId: string, status: SyllabusItemStatus) => void;
+  onToggleChapterMastered: (chapterId: string, mastered: boolean, evidence?: string) => void;
   onUpdateChapterMeta: (
     chapterId: string,
     patch: Partial<Pick<Chapter, 'confidence' | 'difficulty' | 'priority' | 'notes'>>,
@@ -64,7 +78,13 @@ interface StudyManagerViewProps {
   onDeleteChapter: (chapterId: string) => void;
   onExportSyllabus: () => void;
   onImportSyllabus: (jsonText: string) => void;
-  onCompleteRevision: (chapterId: string, confidenceAfter: number, questionsSolved: number) => void;
+  onCompleteRevision: (
+    chapterId: string,
+    confidenceAfter: number,
+    questionsSolved: number,
+    notes?: string,
+  ) => void;
+  onStartRevisionTimer: (chapter: Chapter) => void;
   onUpdateRevisionIntervals: (intervals: number[]) => void;
   onAddMistake: (entry: Omit<MistakeEntry, 'id'>) => void;
   onMarkMistakeMastered: (id: string) => void;
@@ -75,11 +95,25 @@ interface StudyManagerViewProps {
   onAddExam: (exam: Omit<ExamItem, 'id'>) => void;
   onDeleteExam: (id: string) => void;
   onStartFocusTask: (taskId?: string) => void;
-  onFocusStartPause: () => void;
-  onFocusReset: () => void;
-  onFocusSetPreset: (minutes: number, mode: 'focus' | 'break') => void;
-  onFocusSelectTask: (taskId: string) => void;
-  onFocusCompleteSession: () => void;
+  onTimerStart: () => void;
+  onTimerPause: () => void;
+  onTimerResume: () => void;
+  onTimerFinish: () => void;
+  onTimerCancel: () => void;
+  onUpdateTimerMeta: (
+    patch: Partial<
+      Pick<
+        ActiveStudyTimerState,
+        'mode' | 'sessionType' | 'plannedMinutes' | 'selectedTaskId' | 'subjectId' | 'chapterId' | 'notes'
+      >
+    >,
+  ) => void;
+  onCheckAndSyncDigitalHabits: () => void;
+  onOpenAndroidUsageSettings: () => void;
+  onUpdateDigitalHabits: (patch: Partial<DigitalHabitsState>) => void;
+  onSetAppCategory: (packageName: string, category: AppUsageCategory) => void;
+  onClearUsageData: () => void;
+  onGenerateDigitalHabitsReport: () => void;
   onLaunchCoachPrompt: (prompt: string) => void;
 }
 
@@ -88,31 +122,35 @@ const STUDY_TABS: Array<{ id: StudySubTab; label: string; icon: React.ComponentT
   { id: 'planner', label: 'Planner', icon: Calendar },
   { id: 'syllabus', label: 'Syllabus', icon: BookOpen },
   { id: 'revision', label: 'Revision', icon: RotateCcw },
-  { id: 'mistakes', label: 'Mistakes', icon: AlertTriangle },
-  { id: 'analytics', label: 'Analytics', icon: BarChart3 },
-  { id: 'focus', label: 'Focus Room', icon: Flame },
+  { id: 'tests', label: 'Tests', icon: ClipboardCheck },
+  { id: 'performance', label: 'Performance', icon: Activity },
+  { id: 'focus', label: 'Timer', icon: Flame },
   { id: 'exams', label: 'Exams', icon: CalendarClock },
+  { id: 'habits', label: 'Habits', icon: Smartphone },
   { id: 'coach', label: 'AI Coach', icon: Sparkles },
 ];
 
 export const StudyManagerView: React.FC<StudyManagerViewProps> = (props) => {
-  const { study, activeTab, onSelectTab } = props;
+  const { study, digitalHabits, activeTab, onSelectTab } = props;
 
   return (
-    <div className="space-y-5">
+    <div className="space-y-5" data-testid="study-manager-view">
       <header className="flex flex-col sm:flex-row sm:items-end justify-between gap-2">
         <div>
-          <h1 className="font-display text-2xl font-semibold text-white">Study Manager</h1>
-          <p className="text-xs text-slate-400 mt-0.5">
-            {study.profile.className} · {study.profile.board} · Local-first C → N → Q → T → R learning engine
+          <h1 className="font-display text-2xl font-bold text-[#F3F7FC]">
+            {study.profile.className} Study Hub
+          </h1>
+          <p className="text-xs text-[#91A3B8] mt-0.5">
+            {study.profile.board} · Pre-board {study.profile.preBoardDate || 'Not set'} · Target{' '}
+            {study.profile.academicTargetPercent}%
           </p>
         </div>
       </header>
 
-      {/* Responsive Study Sub-Navigation (fits all 9 tabs on desktop, scrolls cleanly on mobile) */}
+      {/* Scrollable Mobile-Friendly Midnight Glass Sub-Navigation */}
       <nav
-        aria-label="Study Manager sections"
-        className="flex items-center gap-1 overflow-x-auto lg:flex-wrap pb-1 border-b border-slate-800/80"
+        aria-label="Study Intelligence sections"
+        className="flex items-center gap-1.5 overflow-x-auto pb-1.5 border-b border-slate-800/80"
       >
         {STUDY_TABS.map((tab) => {
           const Icon = tab.icon;
@@ -122,10 +160,10 @@ export const StudyManagerView: React.FC<StudyManagerViewProps> = (props) => {
               key={tab.id}
               type="button"
               onClick={() => onSelectTab(tab.id)}
-              className={`min-h-[38px] px-2.5 rounded-t-xl text-xs font-medium inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer border-b-2 ${
+              className={`min-h-[40px] px-3 rounded-xl text-xs font-medium inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer border ${
                 active
-                  ? 'border-cyan-400 text-cyan-200 bg-cyan-500/10'
-                  : 'border-transparent text-slate-400 hover:text-slate-200 hover:bg-slate-900/50'
+                  ? 'border-[#20C8F5]/45 text-[#20C8F5] bg-[#20C8F5]/14'
+                  : 'border-transparent text-[#91A3B8] hover:text-[#F3F7FC] hover:bg-[#12243A]/60'
               }`}
             >
               <Icon className="w-3.5 h-3.5" />
@@ -140,7 +178,10 @@ export const StudyManagerView: React.FC<StudyManagerViewProps> = (props) => {
         {activeTab === 'overview' && (
           <StudyOverviewPanel
             study={study}
+            digitalHabits={digitalHabits}
             onSelectSubTab={onSelectTab}
+            onOpenProfileSettings={props.onOpenProfileSettings}
+            onConfirmProfile={() => props.onUpdateProfile({ profileConfirmed: true })}
             onAddSubject={props.onAddSubject}
             onStartFocus={props.onStartFocusTask}
           />
@@ -153,9 +194,12 @@ export const StudyManagerView: React.FC<StudyManagerViewProps> = (props) => {
             onRescheduleTask={props.onRescheduleTask}
             onDeleteTask={props.onDeleteTask}
             onStartFocusTask={props.onStartFocusTask}
+            onUpdateProfile={props.onUpdateProfile}
+            onApplyGeneratedTasks={props.onApplyGeneratedTasks}
+            onApplyMissedRecovery={props.onApplyMissedRecovery}
             onAskCoachPlan={() =>
               props.onLaunchCoachPrompt(
-                'Generate a realistic daily study plan for today using my saved tasks, weak chapters, and daily target.',
+                'Generate a realistic daily study plan for today using my saved schedule, overdue revisions, and upcoming pre-board exam.',
               )
             }
           />
@@ -166,6 +210,9 @@ export const StudyManagerView: React.FC<StudyManagerViewProps> = (props) => {
             onUpdateProfile={props.onUpdateProfile}
             onToggleStage={props.onToggleStage}
             onToggleTopic={props.onToggleTopic}
+            onAddChapterTopic={props.onAddChapterTopic}
+            onUpdateChapterStatus={props.onUpdateChapterStatus}
+            onToggleChapterMastered={props.onToggleChapterMastered}
             onUpdateChapterMeta={props.onUpdateChapterMeta}
             onAddChapter={props.onAddChapter}
             onDeleteChapter={props.onDeleteChapter}
@@ -177,34 +224,37 @@ export const StudyManagerView: React.FC<StudyManagerViewProps> = (props) => {
           <StudyRevisionPanel
             study={study}
             onCompleteRevision={props.onCompleteRevision}
+            onStartRevisionTimer={props.onStartRevisionTimer}
             onUpdateIntervals={props.onUpdateRevisionIntervals}
           />
         )}
-        {activeTab === 'mistakes' && (
-          <StudyMistakesPanel
+        {activeTab === 'tests' && (
+          <StudyTestsPanel
             study={study}
+            onAddTest={props.onAddTest}
+            onDeleteTest={props.onDeleteTest}
             onAddMistake={props.onAddMistake}
             onMarkMistakeMastered={props.onMarkMistakeMastered}
             onRescheduleMistakeRetry={props.onRescheduleMistakeRetry}
             onDeleteMistake={props.onDeleteMistake}
           />
         )}
-        {activeTab === 'analytics' && (
-          <StudyAnalyticsPanel
+        {activeTab === 'performance' && (
+          <StudyPerformanceMonitorPanel
             study={study}
-            onAddTest={props.onAddTest}
-            onDeleteTest={props.onDeleteTest}
+            onStartTimer={() => onSelectTab('focus')}
           />
         )}
         {activeTab === 'focus' && (
           <StudyFocusPanel
             study={study}
-            timer={props.focusTimer}
-            onStartPause={props.onFocusStartPause}
-            onReset={props.onFocusReset}
-            onSetPreset={props.onFocusSetPreset}
-            onSelectTask={props.onFocusSelectTask}
-            onCompleteSession={props.onFocusCompleteSession}
+            nowMs={props.timerNowMs}
+            onStart={props.onTimerStart}
+            onPause={props.onTimerPause}
+            onResume={props.onTimerResume}
+            onFinish={props.onTimerFinish}
+            onCancel={props.onTimerCancel}
+            onUpdateTimerMeta={props.onUpdateTimerMeta}
           />
         )}
         {activeTab === 'exams' && (
@@ -214,9 +264,22 @@ export const StudyManagerView: React.FC<StudyManagerViewProps> = (props) => {
             onDeleteExam={props.onDeleteExam}
           />
         )}
+        {activeTab === 'habits' && (
+          <StudyDigitalHabitsPanel
+            digitalHabits={digitalHabits}
+            isGeneratingReport={props.isGeneratingHabitsReport}
+            onCheckAndSync={props.onCheckAndSyncDigitalHabits}
+            onOpenAndroidSettings={props.onOpenAndroidUsageSettings}
+            onUpdateDigitalHabits={props.onUpdateDigitalHabits}
+            onSetAppCategory={props.onSetAppCategory}
+            onClearUsageData={props.onClearUsageData}
+            onGenerateAiReport={props.onGenerateDigitalHabitsReport}
+          />
+        )}
         {activeTab === 'coach' && (
           <StudyCoachPanel
             study={study}
+            digitalHabits={digitalHabits}
             onTogglePermission={(allowed) => props.onUpdateProfile({ aiCoachPermission: allowed })}
             onLaunchCoachPrompt={props.onLaunchCoachPrompt}
           />

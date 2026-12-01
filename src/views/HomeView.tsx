@@ -132,11 +132,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
   const doneHrs = (todaySummary.doneMinutes / 60).toFixed(1);
   const targetHrs = (todaySummary.targetMinutes / 60).toFixed(1);
 
-  const effectiveCoreState: KyrosCoreState = voice.listening
-    ? 'listening'
-    : voice.transcribing
-      ? 'thinking'
-      : coreState;
+  const effectiveCoreState: KyrosCoreState = voice.listening ? 'listening' : coreState;
 
   const activeModelName =
     providers.activeProvider === 'gemini'
@@ -209,7 +205,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
                         : 'bg-cyan-400'
                 }`}
               />
-              {voice.transcribing ? 'KYROS • TRANSCRIBING' : getCoreStateBadge(effectiveCoreState)}
+              {getCoreStateBadge(effectiveCoreState)}
             </span>
 
             <div className="flex flex-wrap items-center gap-1.5 relative">
@@ -326,13 +322,11 @@ export const HomeView: React.FC<HomeViewProps> = ({
                 <span className="ml-2 text-[11px] font-mono-tabular text-slate-400">
                   {voice.listening
                     ? 'LIVE MIC'
-                    : voice.transcribing
-                      ? 'WHISPER BASE'
-                      : effectiveCoreState === 'speaking'
-                        ? 'VOICE STREAM'
-                        : effectiveCoreState === 'thinking'
-                          ? 'ROUTING'
-                          : 'READY'}
+                    : effectiveCoreState === 'speaking'
+                      ? 'VOICE STREAM'
+                      : effectiveCoreState === 'thinking'
+                        ? 'ROUTING'
+                        : 'READY'}
                 </span>
               </div>
 
@@ -342,15 +336,13 @@ export const HomeView: React.FC<HomeViewProps> = ({
                   data-testid="hud-live-transcript"
                   className="text-xs leading-relaxed text-slate-200 line-clamp-2"
                 >
-                  {voice.transcribing
-                    ? 'Transcribing speech with Whisper Base (q8)...'
-                    : voice.liveTranscript
-                      ? `“${voice.liveTranscript}”`
-                      : voice.errorMessage
-                        ? voice.errorMessage
-                        : voiceSettings.wakeWordEnabled
-                          ? 'Listening for "Kyros" — say "Kyros, check battery" or "Kyros, open Study".'
-                          : 'Tap-to-Talk (Whisper Base) or enable Wake Word: Kyros for hands-free voice commands.'}
+                  {voice.liveTranscript
+                    ? `“${voice.liveTranscript}”`
+                    : voice.errorMessage
+                      ? voice.errorMessage
+                      : voiceSettings.wakeWordEnabled
+                        ? 'Listening for "Kyros" — say "Kyros, check battery" or "Kyros, open Study".'
+                        : 'Tap-to-Talk or enable Wake Word: Kyros for hands-free voice commands.'}
                 </p>
               </div>
 
@@ -423,9 +415,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
                 <span aria-hidden="true">·</span>
                 <span>
                   STT:{' '}
-                  <strong className="text-cyan-300">
-                    {voiceSettings.sttProvider === 'browser' ? 'Web Speech' : 'Whisper Base'}
-                  </strong>
+                  <strong className="text-cyan-300">Web Speech</strong>
                 </span>
               </div>
             </div>
@@ -540,7 +530,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
 
         <button
           type="button"
-          onClick={() => onNavigate('files')}
+          onClick={() => onNavigate('more', 'monitor')}
           className="kyros-panel rounded-2xl p-4 text-left hover:border-cyan-400/35 transition-colors cursor-pointer"
         >
           <div className="flex items-center justify-between text-slate-400">
@@ -646,7 +636,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
             <h2 className="font-display text-base font-semibold text-white">Recent Activities</h2>
             <button
               type="button"
-              onClick={() => onNavigate('terminal')}
+              onClick={() => onNavigate('study', 'performance')}
               className="text-xs text-cyan-300 hover:text-cyan-200 inline-flex items-center gap-1 cursor-pointer"
             >
               <span>View All</span>

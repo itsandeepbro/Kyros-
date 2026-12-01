@@ -64,18 +64,34 @@ test('commandRouter enforces T2 approval and blocks T3 privileged shell commands
   assert.equal(t3.intent, 'blocked_privileged');
 });
 
-test('studyLogic calculates C->N->Q->T->R chapter completion and overall progress accurately', () => {
+test('studyLogic calculates C->N->Q->T->R chapter completion and overall progress accurately without fabricated seed data', () => {
   const seed = createInitialSeedState(new Date('2026-11-25T12:00:00Z'));
-  const lifeProcesses = seed.study.chapters.find((c) => c.id === 'ch-sci-life')!;
-  assert.equal(calculateChapterCompletion(lifeProcesses), 100);
+  // Zero fabricated completion in initial seed
+  const initialOverall = calculateOverallSyllabusProgress(seed.study.chapters);
+  assert.equal(initialOverall.configured, true);
+  assert.equal(initialOverall.totalChapters, seed.study.chapters.length);
+  assert.equal(initialOverall.percentage, 0);
 
-  const quad = seed.study.chapters.find((c) => c.id === 'ch-math-quad')!;
+  // Empty syllabus reports configured: false and percentage: null
+  const emptyOverall = calculateOverallSyllabusProgress([]);
+  assert.equal(emptyOverall.configured, false);
+  assert.equal(emptyOverall.percentage, null);
+
+  // Explicit C->N->Q->T->R + topic progress calculation
+  const completedChapter = {
+    ...seed.study.chapters[0],
+    stages: { C: true, N: true, Q: true, T: true, R: true },
+    topics: seed.study.chapters[0].topics.map((t) => ({ ...t, completed: true })),
+  };
+  assert.equal(calculateChapterCompletion(completedChapter), 100);
+
+  const partialChapter = {
+    ...seed.study.chapters[0],
+    stages: { C: true, N: true, Q: true, T: false, R: false },
+    topics: seed.study.chapters[0].topics.map((t, idx) => ({ ...t, completed: idx < 2 })),
+  };
   // 3/5 stages = 60% * 0.6 = 36; 2/3 topics = 66.67% * 0.4 = 26.67 -> ~63%
-  assert.equal(calculateChapterCompletion(quad), 63);
-
-  const overall = calculateOverallSyllabusProgress(seed.study.chapters);
-  assert.equal(overall.totalChapters, seed.study.chapters.length);
-  assert.ok(overall.percentage > 0 && overall.percentage < 100);
+  assert.equal(calculateChapterCompletion(partialChapter), 63);
 });
 
 test('studyLogic schedules spaced revisions and adapts to low confidence', () => {
@@ -88,15 +104,21 @@ test('studyLogic schedules spaced revisions and adapts to low confidence', () =>
 
 test('studyLogic filters due revisions, upcoming exams, and respects AI Coach permission', () => {
   const seed = createInitialSeedState(new Date('2026-11-25T12:00:00Z'));
-  const due = getDueRevisions(seed.study.chapters, '2026-11-25');
-  assert.ok(due.length >= 2);
+  const chaptersWithDue = seed.study.chapters.map((ch, idx) =>
+    idx < 2 ? { ...ch, nextRevisionDue: idx === 0 ? '2026-11-24' : '2026-11-25' } : ch,
+  );
+  const due = getDueRevisions(chaptersWithDue, '2026-11-25');
+  assert.equal(due.length, 2);
 
+  // Confirmed CBSE Class 10 Pre-board exam on 2026-12-14
   const exams = getUpcomingExams(seed.study.exams, '2026-11-25');
-  assert.equal(exams.length, 2);
-  assert.ok(exams[0].daysRemaining < exams[1].daysRemaining);
+  assert.equal(exams.length, 1);
+  assert.equal(exams[0].date, '2026-12-14');
+  assert.equal(exams[0].daysRemaining, 19);
 
   const ctxAllowed = buildStudyCoachContext(seed.study, '2026-11-25');
-  assert.ok(ctxAllowed.includes('Quadratic Equations'));
+  assert.ok(ctxAllowed.includes('CBSE'));
+  assert.ok(ctxAllowed.includes('2026-12-14'));
 
   const deniedStudy = {
     ...seed.study,
@@ -284,7 +306,7 @@ test('commandRouter opens yt, Hinglish apps, arbitrary safe websites, and YouTub
   assert.ok(String(ytSearch.payload?.url).includes('youtube.com/results?search_query=quadratic'));
 });
 
-test('buildJarvisAppOpenReply crafts JARVIS-style YouTube reply referencing real study progress and varies openings', () => {
+test('buildJarvisAppOpenReply crafts natural YouTube reply referencing real study progress without repetitive Sir openings', () => {
   const seed = createInitialSeedState(new Date('2026-11-25T12:00:00Z'));
   const reply1 = buildJarvisAppOpenReply({
     appName: 'YouTube',
@@ -301,7 +323,8 @@ test('buildJarvisAppOpenReply crafts JARVIS-style YouTube reply referencing real
     study: seed.study,
   });
 
-  assert.match(reply1.spokenText, /^(Certainly|Right away|On it|Understood|Very well), Sir\./i);
+  assert.match(reply1.spokenText, /^(Right away|Done|On it|All set|Updated|Ready)\./i);
+  assert.doesNotMatch(reply1.spokenText, /\bSir\b/i);
   assert.match(reply1.spokenText, /opening YouTube/i);
   assert.match(reply1.spokenText, /Quadratic Equations/i);
   assert.notEqual(reply1.spokenText.split('.')[0], reply2.spokenText.split('.')[0]);
@@ -682,66 +705,413 @@ test('Daily Life Agents parse Hinglish tasks, detect calendar conflicts, evaluat
   assert.equal(cmdBrief.intent, 'morning_briefing');
 });
 
-test('whisperEngine resamples PCM, encodes valid 16kHz mono WAV, cleans hallucinations, and falls back to server STT', async () => {
+test('openSourceTts synthesizes valid offline WAV audio, StreamingTTSEngine plays it cleanly, and persistence migrates legacy Whisper STT', async () => {
   const {
-    WHISPER_BASE_MODEL_ID,
-    WhisperBaseClient,
-    cleanWhisperTranscript,
-    encodeWav16kMono,
-    mapVoiceLanguageToWhisper,
-    mergeFloat32Chunks,
-    resampleTo16kMono,
-  } = await import('./whisperEngine');
+    OPEN_SOURCE_TTS_PRESETS,
+    sanitizeTextForSam,
+    splitSamChunks,
+    synthesizeOpenSourceTtsWav,
+  } = await import('./openSourceTts');
+  const { migrateState } = await import('./persistence');
 
-  assert.equal(mapVoiceLanguageToWhisper('hi-IN'), 'hindi');
-  assert.equal(mapVoiceLanguageToWhisper('en-US'), 'english');
-  assert.equal(mapVoiceLanguageToWhisper('en-IN'), undefined);
+  assert.equal(OPEN_SOURCE_TTS_PRESETS.length, 4);
+  assert.equal(sanitizeTextForSam('“KYROS” — ready 🚀!'), '"KYROS" , ready !');
+  assert.equal(splitSamChunks('First sentence. Second sentence.', 20).length >= 2, true);
 
-  // Merge & resample 48kHz -> 16kHz (factor of 3)
-  const merged = mergeFloat32Chunks([new Float32Array(2400).fill(0.25), new Float32Array(2400).fill(-0.25)]);
-  assert.equal(merged.length, 4800);
-  const resampled = resampleTo16kMono(merged, 48000, 16000);
-  assert.equal(resampled.length, 1600);
-
-  // Encode WAV header & PCM bytes (44 header + 1600*2 bytes)
-  const wav = encodeWav16kMono(resampled, 16000);
-  assert.equal(wav.length, 44 + 1600 * 2);
+  // Synthesize offline RIFF/WAVE bytes using sam-js
+  const wav = synthesizeOpenSourceTtsWav('All KYROS systems are nominal, sir.', {
+    preset: 'jarvis-deep',
+    rate: 1.0,
+  });
+  assert.ok(wav instanceof Uint8Array && wav.length > 44);
   assert.equal(String.fromCharCode(wav[0], wav[1], wav[2], wav[3]), 'RIFF');
   assert.equal(String.fromCharCode(wav[8], wav[9], wav[10], wav[11]), 'WAVE');
+  assert.equal(String.fromCharCode(wav[36], wav[37], wav[38], wav[39]), 'data');
 
-  // Hallucination cleaner
-  assert.equal(cleanWhisperTranscript('[BLANK_AUDIO]'), '');
-  assert.equal(cleanWhisperTranscript('(Music)'), '');
-  assert.equal(cleanWhisperTranscript('  [Music]  open   youtube  '), 'open youtube');
+  // Empty or non-ASCII-only text returns null cleanly
+  assert.equal(synthesizeOpenSourceTtsWav('   '), null);
+  assert.equal(synthesizeOpenSourceTtsWav('🚀✨'), null);
 
-  // Seed default uses whisper-base
+  // Legacy whisper-base preference migrates cleanly to browser Web Speech
   const seed = createInitialSeedState(new Date('2026-11-28T09:00:00Z'));
-  assert.equal(seed.settings.voice.sttProvider, 'whisper-base');
-  assert.equal(seed.settings.voice.whisperModelId, WHISPER_BASE_MODEL_ID);
-
-  // WhisperBaseClient falls back cleanly to /api/stt/transcribe when Worker is unavailable
-  const capturedBody: { wavBase64?: string; modelId?: string } = {};
-  const client = new WhisperBaseClient({
-    fetchImpl: (async (_url, init) => {
-      Object.assign(
-        capturedBody,
-        JSON.parse(String(init?.body || '{}')) as { wavBase64?: string; modelId?: string },
-      );
-      return new Response(
-        JSON.stringify({
-          text: 'Open YouTube [Music]',
-          model: WHISPER_BASE_MODEL_ID,
-          backend: 'server',
-        }),
-        { status: 200, headers: { 'Content-Type': 'application/json' } },
-      );
-    }) as typeof fetch,
+  assert.equal(seed.settings.voice.sttProvider, 'browser');
+  const migrated = migrateState({
+    settings: {
+      voice: {
+        sttProvider: 'whisper-base' as unknown as 'browser',
+      },
+    },
   });
+  assert.equal(migrated.settings.voice.sttProvider, 'browser');
+  assert.equal(migrated.settings.voice.openSourceTtsPreset, 'kyros-clear');
 
-  const result = await client.transcribe(resampled, { language: 'en-IN' });
-  assert.equal(result.text, 'Open YouTube');
-  assert.equal(result.backend, 'server');
-  assert.equal(result.modelId, WHISPER_BASE_MODEL_ID);
-  assert.ok(capturedBody.wavBase64 && capturedBody.wavBase64.length > 40);
-  client.dispose();
+  // StreamingTTSEngine plays opensource WAV offline via Audio without network calls
+  const prevWindow = (globalThis as Record<string, unknown>).window;
+  const prevAudio = (globalThis as Record<string, unknown>).Audio;
+  const prevUrl = (globalThis as Record<string, unknown>).URL;
+  let playedBlobs = 0;
+
+  class MockAudio {
+    src = '';
+    onended: (() => void) | null = null;
+    onerror: (() => void) | null = null;
+    pause() {}
+    async play() {
+      playedBlobs += 1;
+      setTimeout(() => this.onended?.(), 10);
+    }
+  }
+
+  (globalThis as Record<string, unknown>).window = {};
+  (globalThis as Record<string, unknown>).Audio = MockAudio;
+  (globalThis as Record<string, unknown>).URL = {
+    createObjectURL: (blob: Blob) => {
+      assert.equal(blob.type, 'audio/wav');
+      assert.ok(blob.size > 44);
+      return 'blob:oss-wav-1';
+    },
+    revokeObjectURL: () => {},
+  };
+
+  try {
+    const tts = new StreamingTTSEngine({
+      language: 'en-IN',
+      rate: 1.0,
+      provider: 'opensource',
+      openSourceTtsPreset: 'kyros-clear',
+      fallbackToDevice: false,
+    });
+    tts.speakNow('Offline open source voice test.');
+    await new Promise((r) => setTimeout(r, 45));
+    assert.equal(playedBlobs, 1);
+    assert.equal(tts.isSpeaking(), false);
+    assert.equal(tts.getLastStatus()?.provider, 'opensource');
+    assert.equal(tts.getLastStatus()?.state, 'playing');
+  } finally {
+    if (prevWindow === undefined) {
+      delete (globalThis as Record<string, unknown>).window;
+    } else {
+      (globalThis as Record<string, unknown>).window = prevWindow;
+    }
+    if (prevAudio === undefined) {
+      delete (globalThis as Record<string, unknown>).Audio;
+    } else {
+      (globalThis as Record<string, unknown>).Audio = prevAudio;
+    }
+    if (prevUrl === undefined) {
+      delete (globalThis as Record<string, unknown>).URL;
+    } else {
+      (globalThis as Record<string, unknown>).URL = prevUrl;
+    }
+  }
 });
+
+test('Study Intelligence separates completion from mastery, runs persistent timer excluding pause, and evaluates honest exam readiness', async () => {
+  const {
+    createIdleActiveTimer,
+    isChapterMastered,
+    startActiveTimer,
+    pauseActiveTimer,
+    resumeActiveTimer,
+    finishActiveTimer,
+    getActiveTimerFocusedMs,
+    getActiveTimerPausedMs,
+    generateAdaptiveDayPlan,
+    buildMissedTaskRecoveryPlan,
+    buildDailyPerformanceMonitor,
+    evaluateExamReadiness,
+    isStudyRelatedQuery,
+  } = await import('./studyLogic');
+  const { migrateState } = await import('./persistence');
+
+  // 1. Confirmed CBSE Class 10 defaults & non-destructive schema v3 migration
+  const migrated = migrateState({
+    schemaVersion: 2,
+    history: [
+      {
+        id: 'hist-keep',
+        category: 'command',
+        title: 'Preserved legacy log',
+        detail: 'Must remain intact after removing Activity Log tab',
+        riskLevel: 'T0',
+        status: 'success',
+        timestamp: 1000,
+      },
+    ],
+    files: [
+      {
+        id: 'file-keep',
+        name: 'notes.md',
+        path: '/notes.md',
+        content: '# Kept',
+        mimeType: 'text/markdown',
+        updatedAt: 1000,
+        size: 6,
+      },
+    ],
+  });
+  assert.equal(migrated.schemaVersion, 3);
+  assert.equal(migrated.history.length, 1);
+  assert.equal(migrated.files.length, 1);
+  assert.equal(migrated.study.profile.board, 'CBSE');
+  assert.equal(migrated.study.profile.className, 'Class 10');
+  assert.equal(migrated.study.profile.preBoardDate, '2026-12-14');
+  assert.equal(migrated.study.profile.schoolTiming, 'Morning');
+  assert.equal(migrated.study.profile.academicTargetPercent, 95);
+  assert.equal(migrated.study.profile.profileConfirmed, false);
+
+  // 2. Completion vs Mastery separation
+  const chapterCompletedNotMastered = {
+    ...migrated.study.chapters[0],
+    status: 'completed' as const,
+    mastered: false,
+    stages: { C: true, N: true, Q: true, T: true, R: true },
+    topics: migrated.study.chapters[0].topics.map((t) => ({ ...t, completed: true })),
+    confidence: 3,
+    revisionCount: 0,
+  };
+  assert.equal(calculateChapterCompletion(chapterCompletedNotMastered), 100);
+  assert.equal(isChapterMastered(chapterCompletedNotMastered, [], []), false);
+
+  const chapterMastered = {
+    ...chapterCompletedNotMastered,
+    mastered: true,
+    confidence: 5,
+    revisionCount: 2,
+  };
+  assert.equal(isChapterMastered(chapterMastered, [], []), true);
+
+  // 3. Persistent timer pure state machine (excludes paused time, survives reload, no double-count)
+  const t0 = 1_700_000_000_000;
+  const idle = createIdleActiveTimer(25);
+  const started = startActiveTimer(idle, t0, {
+    subjectId: 'sub-maths',
+    chapterId: 'ch-math-quad',
+    sessionType: 'practice',
+    plannedMinutes: 25,
+    notes: 'Clean focus',
+  });
+  // 10 minutes focused -> pause
+  const paused = pauseActiveTimer(started, t0 + 10 * 60_000);
+  assert.equal(paused.status, 'paused');
+  assert.equal(getActiveTimerFocusedMs(paused, t0 + 15 * 60_000), 10 * 60_000);
+  assert.equal(getActiveTimerPausedMs(paused, t0 + 15 * 60_000), 5 * 60_000);
+
+  // Resume after 5 minutes paused -> study 15 more minutes -> finish
+  const resumed = resumeActiveTimer(paused, t0 + 15 * 60_000);
+  assert.equal(resumed.status, 'running');
+  const finished = finishActiveTimer(resumed, migrated.study, t0 + 30 * 60_000);
+  assert.equal(finished.nextTimer.status, 'idle');
+  assert.ok(finished.session);
+  assert.equal(finished.session!.durationMinutes, 25);
+  assert.equal(finished.session!.pausedMinutes, 5);
+  assert.equal(finished.session!.completed, true);
+
+  // Finishing the already-logged timer cannot double-count
+  const secondFinish = finishActiveTimer(finished.nextTimer, migrated.study, t0 + 31 * 60_000);
+  assert.equal(secondFinish.session, null);
+  assert.equal(secondFinish.alreadyLogged, true);
+
+  // 4. Daily Performance Monitor uses only verified timer sessions
+  const emptyPerf = buildDailyPerformanceMonitor(migrated.study, '2026-11-25');
+  assert.equal(emptyPerf.hasSessions, false);
+  assert.equal(emptyPerf.todayVerifiedMinutes, 0);
+
+  const studyWithSession = {
+    ...migrated.study,
+    focusSessions: [
+      {
+        ...finished.session!,
+        startedAt: new Date('2026-11-25T16:00:00').getTime(),
+        completedAt: new Date('2026-11-25T16:30:00').getTime(),
+      },
+    ],
+  };
+  const nonEmptyPerf = buildDailyPerformanceMonitor(studyWithSession, '2026-11-25');
+  assert.equal(nonEmptyPerf.hasSessions, true);
+  assert.equal(nonEmptyPerf.todayVerifiedMinutes, 25);
+
+  // 5. Exam readiness is honest (Insufficient data without tests, exact 40/25/35 formula when data present)
+  const insufficient = evaluateExamReadiness(migrated.study.exams[0], migrated.study, '2026-11-25');
+  assert.equal(insufficient.available, false);
+  assert.equal(insufficient.scorePercent, null);
+  assert.ok(insufficient.missingInputs.length >= 1);
+
+  const fullStudy = {
+    ...migrated.study,
+    chapters: migrated.study.chapters.map((ch) => ({
+      ...ch,
+      stages: { C: true, N: true, Q: true, T: true, R: true },
+      topics: ch.topics.map((t) => ({ ...t, completed: true })),
+      nextRevisionDue: '2026-12-05',
+      revisionCount: 1,
+    })),
+    tests: [
+      {
+        id: 'tst-1',
+        subjectId: 'sub-maths',
+        chapterIds: ['ch-math-quad'],
+        title: 'Maths Practice Test',
+        date: '2026-11-24',
+        obtainedMarks: 80,
+        maxMarks: 100,
+        timeTakenMinutes: 45,
+        totalQuestions: 20,
+        correctAnswers: 16,
+        wrongQuestions: 4,
+        mistakeNotes: '',
+        notes: 'Good pacing',
+      },
+    ],
+  };
+  const ready = evaluateExamReadiness(fullStudy.exams[0], fullStudy, '2026-11-25');
+  assert.equal(ready.available, true);
+  // 40% * 100 + 25% * 100 + 35% * 80 = 40 + 25 + 28 = 93
+  assert.equal(ready.scorePercent, 93);
+
+  // 6. Adaptive day planner & missed-task recovery never silently completes missed tasks
+  const studyWithCap = {
+    ...migrated.study,
+    profile: { ...migrated.study.profile, dailyTargetMinutes: 120, preferredSessionMinutes: 40 },
+  };
+  const planned = generateAdaptiveDayPlan(studyWithCap, '2026-11-25');
+  assert.ok(planned.tasks.length >= 1);
+  assert.ok(planned.totalPlannedMinutes <= 120);
+  assert.ok(planned.tasks.every((t) => Boolean(t.reason)));
+
+  const studyWithMissed = {
+    ...studyWithCap,
+    tasks: [
+      {
+        id: 'missed-1',
+        title: 'Revise Quadratic Equations',
+        subjectId: 'sub-maths',
+        category: 'Revision' as const,
+        date: '2026-11-23',
+        estimatedMinutes: 40,
+        actualMinutes: 0,
+        priority: 'High' as const,
+        status: 'pending' as const,
+        createdBy: 'user' as const,
+      },
+      {
+        id: 'missed-2',
+        title: 'Practice Electricity numericals',
+        subjectId: 'sub-science',
+        category: 'Question practice' as const,
+        date: '2026-11-24',
+        estimatedMinutes: 45,
+        actualMinutes: 0,
+        priority: 'Medium' as const,
+        status: 'pending' as const,
+        createdBy: 'user' as const,
+      },
+    ],
+  };
+  const proposals = buildMissedTaskRecoveryPlan(studyWithMissed, '2026-11-25');
+  assert.equal(proposals.length, 2);
+  assert.ok(proposals.every((p) => p.toDate >= '2026-11-25' && p.reason.length > 0));
+
+  // 7. Study query gating keeps casual chat clean
+  assert.equal(isStudyRelatedQuery('What is the weather in Tokyo?'), false);
+  assert.equal(isStudyRelatedQuery('Help me revise Quadratic Equations for CBSE Class 10'), true);
+});
+
+test('Digital Habits classifier, aggregation, and privacy-gated AI context remain honest without fabricated usage', async () => {
+  const {
+    createInitialDigitalHabitsState,
+    classifyAppPackage,
+    aggregateDigitalHabits,
+    buildDigitalHabitsAiPromptContext,
+  } = await import('./digitalHabits');
+
+  assert.equal(classifyAppPackage('com.instagram.android', 'Instagram'), 'social');
+  assert.equal(classifyAppPackage('org.khanacademy.android', 'Khan Academy'), 'study');
+  assert.equal(classifyAppPackage('com.google.android.youtube', 'YouTube'), 'video');
+  assert.equal(
+    classifyAppPackage('com.google.android.youtube', 'YouTube', {
+      'com.google.android.youtube': 'study',
+    }),
+    'study',
+  );
+
+  const initial = createInitialDigitalHabitsState();
+  const emptyAgg = aggregateDigitalHabits(initial, 7);
+  assert.equal(emptyAgg.hasData, false);
+  assert.equal(emptyAgg.totalForegroundMinutes, 0);
+
+  const ctxDisabled = buildDigitalHabitsAiPromptContext(initial);
+  assert.equal(ctxDisabled.allowed, false);
+
+  const enabledWithData = {
+    ...initial,
+    enabled: true,
+    shareWithAi: true,
+    permissionStatus: 'granted' as const,
+    dailySummaries: [
+      {
+        date: '2026-11-25',
+        totalForegroundMinutes: 95,
+        studyWindowOverlapMinutes: 25,
+        source: 'android_usage_stats' as const,
+        syncedAt: Date.now(),
+        apps: [
+          {
+            packageName: 'com.instagram.android',
+            appName: 'Instagram',
+            category: 'social' as const,
+            foregroundMinutes: 60,
+            launchCount: 12,
+            studyWindowOverlapMinutes: 25,
+          },
+          {
+            packageName: 'org.khanacademy.android',
+            appName: 'Khan Academy',
+            category: 'study' as const,
+            foregroundMinutes: 35,
+            launchCount: 3,
+            studyWindowOverlapMinutes: 0,
+          },
+        ],
+      },
+    ],
+  };
+  const agg = aggregateDigitalHabits(enabledWithData, 7);
+  assert.equal(agg.hasData, true);
+  assert.equal(agg.totalForegroundMinutes, 95);
+  assert.equal(agg.totalStudyWindowOverlapMinutes, 25);
+  const ctxEnabled = buildDigitalHabitsAiPromptContext(enabledWithData);
+  assert.equal(ctxEnabled.allowed, true);
+  assert.match(ctxEnabled.summaryText, /Instagram/);
+  assert.match(ctxEnabled.summaryText, /95 min/);
+});
+
+test('chatErrors normalizes provider failures cleanly and redacts API keys, and MathRenderer parses LaTeX safely', async () => {
+  const { normalizeChatError, redactSecrets } = await import('./chatErrors');
+  const { parseLatexNodes } = await import('../components/MathRenderer');
+
+  const rawLeaked = '401 Unauthorized: Invalid API key AIzaSySecretKey123456789012345678901 with Bearer sk-proj-supersecretkey999';
+  const redacted = redactSecrets(rawLeaked);
+  assert.ok(!redacted.includes('AIzaSySecretKey'));
+  assert.ok(!redacted.includes('sk-proj-supersecretkey999'));
+
+  const authErr = normalizeChatError(rawLeaked, 'Gemini');
+  assert.equal(authErr.code, 'AUTH_KEY_INVALID');
+  assert.equal(authErr.retryable, false);
+  assert.ok(!authErr.summary.includes('AIzaSySecretKey'));
+  assert.ok(!authErr.diagnostic!.includes('AIzaSySecretKey'));
+
+  const rateErr = normalizeChatError('429 RESOURCE_EXHAUSTED quota limit', 'Gemini');
+  assert.equal(rateErr.code, 'RATE_LIMIT_429');
+  assert.equal(rateErr.retryable, true);
+
+  const timeoutErr = normalizeChatError('AbortError: request timed out after 25s', 'OpenAI');
+  assert.equal(timeoutErr.code, 'TIMEOUT');
+
+  // Pure-React XSS-safe LaTeX parser
+  const nodes = parseLatexNodes('x = \\frac{-b \\pm \\sqrt{b^2 - 4ac}}{2a}');
+  const fracNode = nodes.find((n) => n.type === 'frac');
+  assert.ok(fracNode && fracNode.type === 'frac');
+  assert.ok(fracNode.num.some((n) => n.type === 'sqrt'));
+});
+

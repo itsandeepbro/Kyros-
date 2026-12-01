@@ -106,6 +106,10 @@ function patchAndroidManifest(allowCleartext) {
 
   let xml = fs.readFileSync(manifestPath, 'utf8');
 
+  if (!xml.includes('xmlns:tools=')) {
+    xml = xml.replace('<manifest', '<manifest xmlns:tools="http://schemas.android.com/tools"');
+  }
+
   const requiredPermissions = [
     '<uses-permission android:name="android.permission.INTERNET" />',
     '<uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />',
@@ -113,11 +117,15 @@ function patchAndroidManifest(allowCleartext) {
     '<uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />',
     '<uses-permission android:name="android.permission.POST_NOTIFICATIONS" />',
     '<uses-permission android:name="android.permission.CAMERA" />',
+    '<uses-permission android:name="android.permission.PACKAGE_USAGE_STATS" tools:ignore="ProtectedPermissions" />',
   ];
 
-  const missingPermissions = requiredPermissions.filter((perm) => !xml.includes(perm));
+  const missingPermissions = requiredPermissions.filter((perm) => {
+    const nameMatch = perm.match(/android:name="([^"]+)"/);
+    return nameMatch ? !xml.includes(nameMatch[1]) : !xml.includes(perm);
+  });
   if (missingPermissions.length > 0) {
-    const block = `\n    <!-- KYROS Standalone Voice, Torch & Notification Permissions -->\n    ${missingPermissions.join('\n    ')}\n`;
+    const block = `\n    <!-- KYROS Standalone Voice, Torch, Usage Access & Notification Permissions -->\n    ${missingPermissions.join('\n    ')}\n`;
     xml = xml.replace('</manifest>', `${block}</manifest>`);
   }
 
@@ -177,7 +185,11 @@ function copyNativeAccessibilityFiles() {
 
   if (fs.existsSync(nativeJavaSrc)) {
     fs.mkdirSync(nativeJavaDst, { recursive: true });
-    for (const file of ['KyrosAccessibilityService.java', 'KyrosAccessibilityPlugin.java']) {
+    for (const file of [
+      'KyrosAccessibilityService.java',
+      'KyrosAccessibilityPlugin.java',
+      'KyrosUsageStatsPlugin.java',
+    ]) {
       const src = path.join(nativeJavaSrc, file);
       if (fs.existsSync(src)) {
         fs.copyFileSync(src, path.join(nativeJavaDst, file));
@@ -190,7 +202,7 @@ function copyNativeAccessibilityFiles() {
     fs.copyFileSync(nativeXmlSrc, path.join(nativeXmlDstDir, 'kyros_accessibility_config.xml'));
   }
 
-  // Register KyrosAccessibilityPlugin inside MainActivity.java if not already registered
+  // Register KYROS native Capacitor plugins inside MainActivity.java
   const mainActivityPath = path.join(nativeJavaDst, 'MainActivity.java');
   if (fs.existsSync(mainActivityPath)) {
     let java = fs.readFileSync(mainActivityPath, 'utf8');
@@ -201,15 +213,22 @@ function copyNativeAccessibilityFiles() {
     @Override
     public void onCreate(android.os.Bundle savedInstanceState) {
         registerPlugin(KyrosAccessibilityPlugin.class);
+        registerPlugin(KyrosUsageStatsPlugin.class);
         super.onCreate(savedInstanceState);
     }
 }`,
       );
       fs.writeFileSync(mainActivityPath, java, 'utf8');
+    } else if (!java.includes('KyrosUsageStatsPlugin')) {
+      java = java.replace(
+        'registerPlugin(KyrosAccessibilityPlugin.class);',
+        'registerPlugin(KyrosAccessibilityPlugin.class);\n        registerPlugin(KyrosUsageStatsPlugin.class);',
+      );
+      fs.writeFileSync(mainActivityPath, java, 'utf8');
     }
   }
 
-  console.log('Synced native Android Accessibility Service & Capacitor plugin into android/ project.');
+  console.log('Synced native Android Accessibility & UsageStats Capacitor plugins into android/ project.');
 }
 
 function patchAndroidThemeColors() {

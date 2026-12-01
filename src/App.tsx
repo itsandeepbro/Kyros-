@@ -3,13 +3,11 @@ import {
   Activity,
   BookOpen,
   CheckCircle2,
-  FolderOpen,
   Home,
   MessageSquare,
   Mic,
   MoreHorizontal,
   Settings,
-  Terminal,
   X,
 } from 'lucide-react';
 import { GlobalCommandBar } from './components/GlobalCommandBar';
@@ -21,13 +19,14 @@ import { OfflineIndicator } from './components/OfflineIndicator';
 import { HomeView } from './views/HomeView';
 import { ChatView } from './views/ChatView';
 import { StudyManagerView } from './views/StudyManagerView';
-import { TerminalActivityView } from './views/TerminalActivityView';
-import { FilesView } from './views/FilesView';
 import {
+  AppearanceView,
   AppLauncherView,
   AutomationsView,
   MemoryView,
   MoreHubPanel,
+  PrivacyPermissionsView,
+  ProfileGoalsView,
   SkillsView,
   SystemMonitorView,
 } from './views/MoreHubViews';
@@ -42,7 +41,6 @@ import {
   RemindersView,
 } from './views/creator/CalendarAndConnectionsView';
 import { DailyBriefingView } from './views/creator/DailyBriefingView';
-import type { FocusTimerState } from './views/study/StudyFocusAndCoach';
 import {
   ALLOWLISTED_WEB_APPS,
   resolveModelOption,
@@ -52,6 +50,7 @@ import {
   type ParsedCommand,
 } from './core/commandRouter';
 import {
+  completeOneShotAI,
   delegateToArtemis,
   delegateToHermes,
   discoverArtemis,
@@ -61,6 +60,13 @@ import {
   streamAIChat,
   type ProviderEnvStatus,
 } from './core/aiClient';
+import { normalizeChatError } from './core/chatErrors';
+import {
+  buildDigitalHabitsAiPromptContext,
+  checkAndroidUsagePermission,
+  openAndroidUsageAccessSettings,
+  syncAndroidUsageSummaries,
+} from './core/digitalHabits';
 import { fetchTtsStatus, StreamingTTSEngine } from './core/speechEngine';
 import {
   buildJarvisSystemPrompt,
@@ -158,28 +164,37 @@ import {
   addDaysIso,
   calculateOverallSyllabusProgress,
   computeNextRevisionDate,
+  createIdleActiveTimer,
+  finishActiveTimer,
+  getActiveTimerFocusedMs,
   getDueRevisions,
   getNextRecommendedTask,
   getTodayIso,
   getTodayStudySummary,
   getUpcomingExams,
+  pauseActiveTimer,
+  resumeActiveTimer,
+  startActiveTimer,
+  type RescheduleProposal,
 } from './core/studyLogic';
 import type {
   ActiveOperation,
   AIProviderId,
   ApiKeyVault,
   ApprovalRequest,
+  AppUsageCategory,
+  ChatAttachment,
   HermesStatus,
   KyrosCoreState,
   MoreSubView,
   PrimaryNavTab,
   RiskLevel,
   StudySubTab,
+  SyllabusItemStatus,
   SystemMetricsSnapshot,
   TaskHistoryEntry,
   TtsPlaybackStatus,
   TtsStatusSnapshot,
-  WorkspaceFile,
 } from './types/kyros';
 import type { CalendarEvent, CreatorFormat, CreatorMission, DailyTask } from './types/creatorLife';
 
@@ -217,10 +232,8 @@ const PRIMARY_NAV: Array<{
   icon: React.ComponentType<{ className?: string }>;
 }> = [
   { id: 'home', label: 'Home', shortLabel: 'Home', icon: Home },
-  { id: 'chat', label: 'AI Chat', shortLabel: 'Chat', icon: MessageSquare },
-  { id: 'study', label: 'Study Manager', shortLabel: 'Study', icon: BookOpen },
-  { id: 'terminal', label: 'Terminal / Activity', shortLabel: 'Activity', icon: Terminal },
-  { id: 'files', label: 'Files', shortLabel: 'Files', icon: FolderOpen },
+  { id: 'chat', label: 'Chat', shortLabel: 'Chat', icon: MessageSquare },
+  { id: 'study', label: 'Study', shortLabel: 'Study', icon: BookOpen },
   { id: 'more', label: 'More', shortLabel: 'More', icon: MoreHorizontal },
 ];
 
@@ -268,14 +281,9 @@ export default function App() {
     Array<{ id: string; command: string; output: string; route: string; timestamp: number }>
   >([]);
 
-  // Focus Room live timer state
-  const [focusTimer, setFocusTimer] = useState<FocusTimerState>({
-    running: false,
-    mode: 'focus',
-    totalSeconds: 25 * 60,
-    remainingSeconds: 25 * 60,
-    selectedTaskId: 'task-1',
-  });
+  // Persistent Study Session Timer UI clock + Digital Habits report loading flag
+  const [timerNowMs, setTimerNowMs] = useState<number>(() => Date.now());
+  const [isGeneratingHabitsReport, setIsGeneratingHabitsReport] = useState(false);
 
   const chatAbortRef = useRef<AbortController | null>(null);
   const isGeneratingRef = useRef(false);
@@ -399,6 +407,7 @@ export default function App() {
       elevenLabsVoiceId: state.settings.voice.elevenLabsVoiceId,
       geminiTtsVoice: state.settings.voice.geminiTtsVoice,
       geminiTtsModel: state.settings.voice.geminiTtsModel,
+      openSourceTtsPreset: state.settings.voice.openSourceTtsPreset,
       fallbackToDevice: state.settings.voice.ttsFallbackToDevice !== false,
       geminiApiKey: apiKeys.gemini,
       onSpeakingChange: (speaking) => {
@@ -421,6 +430,7 @@ export default function App() {
       elevenLabsVoiceId: state.settings.voice.elevenLabsVoiceId,
       geminiTtsVoice: state.settings.voice.geminiTtsVoice,
       geminiTtsModel: state.settings.voice.geminiTtsModel,
+      openSourceTtsPreset: state.settings.voice.openSourceTtsPreset,
       fallbackToDevice: state.settings.voice.ttsFallbackToDevice !== false,
       geminiApiKey: apiKeys.gemini,
       availableCloudProviders: ttsStatus
@@ -446,6 +456,7 @@ export default function App() {
     state.settings.voice.elevenLabsVoiceId,
     state.settings.voice.geminiTtsVoice,
     state.settings.voice.geminiTtsModel,
+    state.settings.voice.openSourceTtsPreset,
     state.settings.voice.ttsFallbackToDevice,
     apiKeys.gemini,
     ttsStatus,
@@ -538,37 +549,33 @@ export default function App() {
     return () => clearInterval(timer);
   }, [hydrated]);
 
-  // --- Focus Room Tick Loop ---
+  // --- Persistent Study Timer Tick Loop (derived from timestamps, survives reload) ---
   useEffect(() => {
-    if (!focusTimer.running) return;
+    if (state.study.activeTimer.status !== 'running') return;
+    setTimerNowMs(Date.now());
     const id = setInterval(() => {
-      setFocusTimer((prev) => {
-        if (!prev.running) return prev;
-        if (prev.remainingSeconds <= 1) {
-          return { ...prev, running: false, remainingSeconds: 0 };
-        }
-        return { ...prev, remainingSeconds: prev.remainingSeconds - 1 };
-      });
+      setTimerNowMs(Date.now());
     }, 1000);
     return () => clearInterval(id);
-  }, [focusTimer.running]);
+  }, [state.study.activeTimer.status]);
 
-  // Keep Focus operation visible in Task Ribbon while running
+  // Keep Study Session Timer visible in Task Ribbon while running
   const visibleActiveOps = useMemo(() => {
     const ops = [...activeOps];
-    if (focusTimer.running) {
-      const m = Math.floor(focusTimer.remainingSeconds / 60);
-      const s = focusTimer.remainingSeconds % 60;
+    if (state.study.activeTimer.status === 'running') {
+      const focusedSec = Math.floor(getActiveTimerFocusedMs(state.study.activeTimer, timerNowMs) / 1000);
+      const m = Math.floor(focusedSec / 60);
+      const s = focusedSec % 60;
       ops.unshift({
         id: 'op-focus-timer',
-        label: `Focus Session (${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')})`,
+        label: `Study Timer (${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')})`,
         kind: 'focus',
-        startedAt: Date.now(),
+        startedAt: state.study.activeTimer.startedAt || Date.now(),
         cancellable: true,
       });
     }
     return ops;
-  }, [activeOps, focusTimer.running, focusTimer.remainingSeconds]);
+  }, [activeOps, state.study.activeTimer, timerNowMs]);
 
   // --- Navigation Helper ---
   const navigateTo = useCallback((tab: PrimaryNavTab, sub?: StudySubTab | MoreSubView) => {
@@ -578,18 +585,22 @@ export default function App() {
     } else if (tab === 'more') {
       setMoreSubView((sub as MoreSubView) || 'hub');
     }
+    if (typeof window !== 'undefined') {
+      window.scrollTo({ top: 0, behavior: 'auto' });
+    }
   }, []);
 
-  // --- Build System Instruction with Authentic JARVIS Persona, Context Awareness & Memory Scoring ---
+  // --- Build System Instruction with Context Gating (Study & Digital Habits injected ONLY when relevant) ---
   const buildSystemInstruction = useCallback(
     (query = '', olderSummary = '') => {
       return buildJarvisSystemPrompt({
         query,
-        studentName: state.study.profile.studentName || 'Sir',
+        studentName: state.study.profile.studentName || 'Student',
         memories: state.memories,
         memoryEnabled: state.settings.memoryEnabled,
         includeStudyContext,
         study: state.study,
+        digitalHabits: state.digitalHabits,
         creatorLife: state.creatorLife,
         activeContext: activeContextRef.current,
         olderSummary,
@@ -598,6 +609,7 @@ export default function App() {
     },
     [
       state.study,
+      state.digitalHabits,
       state.memories,
       state.settings.memoryEnabled,
       includeStudyContext,
@@ -694,62 +706,97 @@ export default function App() {
     [logHistory, speakText, state.settings.voice.ttsEnabled],
   );
 
-  // --- AI Chat Streaming Execution (Ultra-Fast TTFT + Sentence-by-Sentence Streaming TTS) ---
+  // --- AI Chat Streaming Execution (Attachments, Non-Duplicating Retry, Friendly Errors, Streaming TTS) ---
   const sendChatMessage = useCallback(
-    async (userText: string, forceConversationId?: string) => {
+    async (
+      userText: string,
+      options?:
+        | string
+        | {
+            forceConversationId?: string;
+            attachments?: ChatAttachment[];
+            retryReplaceAssistantId?: string;
+          },
+    ) => {
+      const normalizedOptions =
+        typeof options === 'string' ? { forceConversationId: options } : options || {};
+      const { forceConversationId, attachments, retryReplaceAssistantId } = normalizedOptions;
       const cleanInput = userText.trim();
-      if (!cleanInput || isGeneratingRef.current) return;
+      if ((!cleanInput && (!attachments || attachments.length === 0)) || isGeneratingRef.current) return;
 
       // Support inline /model and Artemis/in-app commands typed directly in Chat
-      const quickParsed = routeCommand(cleanInput, hermesStatus.connected);
-      if (quickParsed.route === 'MODEL_SWITCH') {
-        const opt =
-          (quickParsed.payload?.option as ModelQuickOption | undefined) ||
-          resolveModelOption(quickParsed.target || '');
-        if (opt) {
-          handleSwitchModel(opt);
-        } else {
-          setBannerNotice({
-            title: 'Model Switcher',
-            body: 'Use /model gemini-3.5-flash-lite, /model gemini-3.8-flash, /model hydrogen, /model needle3, or /model ollama.',
-            tone: 'cyan',
-          });
+      if (!retryReplaceAssistantId && cleanInput) {
+        const quickParsed = routeCommand(cleanInput, hermesStatus.connected);
+        if (quickParsed.route === 'MODEL_SWITCH') {
+          const opt =
+            (quickParsed.payload?.option as ModelQuickOption | undefined) ||
+            resolveModelOption(quickParsed.target || '');
+          if (opt) {
+            handleSwitchModel(opt);
+          } else {
+            setBannerNotice({
+              title: 'Model Switcher',
+              body: 'Use /model gemini-3.5-flash-lite, /model gemini-3.8-flash, /model hydrogen, /model needle3, or /model ollama.',
+              tone: 'cyan',
+            });
+          }
+          return;
         }
-        return;
-      }
 
-      if (
-        quickParsed.route === 'ARTEMIS' ||
-        quickParsed.route === 'APPROVAL_REQUIRED' ||
-        quickParsed.route === 'HERMES' ||
-        (quickParsed.route === 'DIRECT' && quickParsed.intent !== 'system_status')
-      ) {
-        runCommandTextRef.current(cleanInput);
-        return;
+        if (
+          quickParsed.route === 'ARTEMIS' ||
+          quickParsed.route === 'APPROVAL_REQUIRED' ||
+          quickParsed.route === 'HERMES' ||
+          (quickParsed.route === 'DIRECT' && quickParsed.intent !== 'system_status')
+        ) {
+          runCommandTextRef.current(cleanInput);
+          return;
+        }
       }
 
       const targetConvId = forceConversationId || activeConversationId || state.conversations[0]?.id;
       const existingConv = state.conversations.find((c) => c.id === targetConvId);
+      const displayUserText =
+        cleanInput || `Attached ${(attachments || []).map((a) => a.name).join(', ')}`;
       const followUp = resolveFollowUpInput(
-        cleanInput,
+        displayUserText,
         activeContextRef.current,
         existingConv?.messages || [],
       );
-      if (followUp.resolvedText !== cleanInput && followUp.usedContextHint?.startsWith('Re-using last opened app')) {
+      if (
+        !retryReplaceAssistantId &&
+        followUp.resolvedText !== displayUserText &&
+        followUp.usedContextHint?.startsWith('Re-using last opened app')
+      ) {
         runCommandTextRef.current(followUp.resolvedText);
         return;
       }
-      const effectivePrompt = followUp.resolvedText;
+
+      const attachmentContext =
+        attachments && attachments.length > 0
+          ? `\n\n[Attached files: ${attachments
+              .map((a) =>
+                a.textExcerpt
+                  ? `${a.name} (${a.mimeType})\n---\n${a.textExcerpt}\n---`
+                  : `${a.name} (${a.mimeType}, ${a.sizeBytes} bytes)`,
+              )
+              .join('\n')}]`
+          : '';
+      const effectivePrompt = `${followUp.resolvedText}${attachmentContext}`;
 
       isGeneratingRef.current = true;
       const startedAt = Date.now();
       const userMsgId = uid('msg-u');
-      const assistantMsgId = uid('msg-a');
+      const assistantMsgId = retryReplaceAssistantId || uid('msg-a');
       const provider = state.settings.providers.activeProvider;
       const opId = uid('op-chat');
 
+      const baseMessages = retryReplaceAssistantId
+        ? (existingConv?.messages || []).filter((m) => m.id !== retryReplaceAssistantId)
+        : existingConv?.messages || [];
+
       const { recentMessages: priorMessages, olderSummary } = compactConversationMessages(
-        existingConv?.messages || [],
+        baseMessages,
         12,
       );
 
@@ -757,8 +804,31 @@ export default function App() {
         ...prev,
         conversations: prev.conversations.map((c) => {
           if (c.id !== targetConvId) return c;
+          if (retryReplaceAssistantId) {
+            return {
+              ...c,
+              updatedAt: Date.now(),
+              provider,
+              messages: c.messages.map((m) =>
+                m.id === retryReplaceAssistantId
+                  ? {
+                      ...m,
+                      content: '',
+                      error: undefined,
+                      errorInfo: undefined,
+                      stopped: false,
+                      provider,
+                      streaming: true,
+                      timestamp: Date.now(),
+                    }
+                  : m,
+              ),
+            };
+          }
           const nextTitle =
-            c.messages.length <= 1 ? cleanInput.slice(0, 38) + (cleanInput.length > 38 ? '…' : '') : c.title;
+            c.messages.length <= 1
+              ? displayUserText.slice(0, 38) + (displayUserText.length > 38 ? '…' : '')
+              : c.title;
           return {
             ...c,
             title: nextTitle,
@@ -766,7 +836,13 @@ export default function App() {
             provider,
             messages: [
               ...c.messages,
-              { id: userMsgId, role: 'user', content: cleanInput, timestamp: Date.now() },
+              {
+                id: userMsgId,
+                role: 'user',
+                content: displayUserText,
+                attachments,
+                timestamp: Date.now(),
+              },
               {
                 id: assistantMsgId,
                 role: 'assistant',
@@ -797,7 +873,7 @@ export default function App() {
       try {
         activeContextRef.current = {
           ...activeContextRef.current,
-          lastTopic: cleanInput.slice(0, 80),
+          lastTopic: displayUserText.slice(0, 80),
           updatedAt: Date.now(),
         };
         const result = await streamAIChat({
@@ -853,7 +929,7 @@ export default function App() {
         logHistory({
           category: 'chat',
           title: `AI Chat (${provider}/${result.model})`,
-          detail: cleanInput.slice(0, 90),
+          detail: displayUserText.slice(0, 90),
           riskLevel: 'T0',
           status: 'success',
           durationMs: Date.now() - startedAt,
@@ -865,11 +941,7 @@ export default function App() {
         finalFailed = true;
         ttsEngineRef.current?.stop();
         const isAbort = err instanceof Error && err.name === 'AbortError';
-        const message = isAbort
-          ? 'Generation cancelled by user.'
-          : err instanceof Error
-            ? err.message
-            : 'AI request failed.';
+        const errorInfo = isAbort ? undefined : normalizeChatError(err);
 
         setState((prev) => ({
           ...prev,
@@ -882,8 +954,10 @@ export default function App() {
                   ? {
                       ...m,
                       streaming: false,
-                      error: isAbort ? undefined : message,
-                      content: isAbort ? m.content || 'Generation stopped.' : m.content,
+                      stopped: isAbort,
+                      error: isAbort ? undefined : errorInfo?.summary,
+                      errorInfo,
+                      content: isAbort ? m.content || '' : m.content,
                     }
                   : m,
               ),
@@ -893,8 +967,8 @@ export default function App() {
 
         logHistory({
           category: isAbort ? 'chat' : 'error',
-          title: isAbort ? 'AI generation cancelled' : `AI error (${provider})`,
-          detail: message,
+          title: isAbort ? 'AI generation stopped' : `AI error (${provider})`,
+          detail: isAbort ? 'Stopped by user.' : errorInfo?.summary || 'AI request failed.',
           riskLevel: 'T0',
           status: isAbort ? 'cancelled' : 'error',
           durationMs: Date.now() - startedAt,
@@ -904,7 +978,6 @@ export default function App() {
           setTimeout(() => setCoreState('idle'), 3000);
         }
       } finally {
-        // Always guarantee loading state clears so "Processing response..." can NEVER hang
         setState((prev) => ({
           ...prev,
           conversations: prev.conversations.map((c) => {
@@ -1277,27 +1350,38 @@ export default function App() {
     [pendingApprovals, activeApprovalModal, logHistory],
   );
 
-  // --- Start Focus Session Helper ---
+  // --- Start Persistent Study Timer Helper ---
   const startFocusForTask = useCallback(
     (taskId?: string) => {
       const todayIso = getTodayIso();
       const targetTask = taskId
         ? state.study.tasks.find((t) => t.id === taskId)
         : getNextRecommendedTask(state.study, todayIso);
-      const mins = targetTask?.estimatedMinutes ? Math.min(90, Math.max(15, targetTask.estimatedMinutes)) : 25;
-      setFocusTimer({
-        running: true,
-        mode: 'focus',
-        totalSeconds: mins * 60,
-        remainingSeconds: mins * 60,
-        selectedTaskId: targetTask?.id || '',
-      });
+      const mins = targetTask?.estimatedMinutes
+        ? Math.min(90, Math.max(15, targetTask.estimatedMinutes))
+        : state.study.profile.preferredSessionMinutes || 45;
+      const nowMs = Date.now();
+      setTimerNowMs(nowMs);
+      setState((prev) => ({
+        ...prev,
+        study: {
+          ...prev.study,
+          activeTimer: startActiveTimer(prev.study.activeTimer, nowMs, {
+            mode: 'focus',
+            plannedMinutes: mins,
+            selectedTaskId: targetTask?.id || '',
+            subjectId: targetTask?.subjectId || prev.study.activeTimer.subjectId,
+            chapterId: targetTask?.chapterId || prev.study.activeTimer.chapterId,
+            sessionType: targetTask?.category === 'Revision' ? 'revision' : 'learning',
+          }),
+        },
+      }));
       setActiveTab('study');
       setStudyTab('focus');
       logHistory({
         category: 'study',
-        title: `Started Focus Session${targetTask ? `: ${targetTask.title}` : ''}`,
-        detail: `${mins} min focus timer active.`,
+        title: `Started Study Timer${targetTask ? `: ${targetTask.title}` : ''}`,
+        detail: `${mins} min planned session active.`,
         riskLevel: 'T1',
         status: 'success',
         durationMs: 5,
@@ -1564,15 +1648,22 @@ export default function App() {
           break;
         }
         case 'set_timer': {
-          const secs = Math.max(10, Number(parsed.payload?.seconds) || Number(parsed.target) || 300);
-          const minsLabel = secs >= 60 ? `${Math.round(secs / 60)}-minute` : `${secs}-second`;
-          setFocusTimer({
-            running: true,
-            mode: 'focus',
-            totalSeconds: secs,
-            remainingSeconds: secs,
-            selectedTaskId: '',
-          });
+          const secs = Math.max(60, Number(parsed.payload?.seconds) || Number(parsed.target) || 300);
+          const mins = Math.max(1, Math.round(secs / 60));
+          const minsLabel = `${mins}-minute`;
+          const nowMs = Date.now();
+          setTimerNowMs(nowMs);
+          setState((prev) => ({
+            ...prev,
+            study: {
+              ...prev.study,
+              activeTimer: startActiveTimer(prev.study.activeTimer, nowMs, {
+                mode: 'focus',
+                plannedMinutes: mins,
+                selectedTaskId: '',
+              }),
+            },
+          }));
           const jarvis = buildJarvisTimerReply(minsLabel);
           appendConsole(jarvis.bannerText);
           appendChatExchange(parsed.raw, jarvis.chatMarkdown, jarvis.spokenText);
@@ -1667,20 +1758,27 @@ export default function App() {
                   };
                 }
                 case 'set_timer': {
-                  const secs = Math.max(10, Number(step.args.seconds) || 300);
-                  const minsLabel = secs >= 60 ? `${Math.round(secs / 60)}-minute` : `${secs}-second`;
-                  setFocusTimer({
-                    running: true,
-                    mode: 'focus',
-                    totalSeconds: secs,
-                    remainingSeconds: secs,
-                    selectedTaskId: '',
-                  });
+                  const secs = Math.max(60, Number(step.args.seconds) || 300);
+                  const mins = Math.max(1, Math.round(secs / 60));
+                  const minsLabel = `${mins}-minute`;
+                  const nowMs = Date.now();
+                  setTimerNowMs(nowMs);
+                  setState((prev) => ({
+                    ...prev,
+                    study: {
+                      ...prev.study,
+                      activeTimer: startActiveTimer(prev.study.activeTimer, nowMs, {
+                        mode: 'focus',
+                        plannedMinutes: mins,
+                        selectedTaskId: '',
+                      }),
+                    },
+                  }));
                   return {
                     stepId: step.id,
                     label: step.label,
                     ok: true,
-                    summary: `${minsLabel} focus timer started.`,
+                    summary: `${minsLabel} study timer started.`,
                   };
                 }
                 case 'toggle_torch': {
@@ -1876,12 +1974,18 @@ export default function App() {
         }
         case 'daily_study_summary': {
           const todaySum = getTodayStudySummary(state.study, todayIso);
-          const syllabus = calculateOverallSyllabusProgress(state.study.chapters);
+          const syllabus = calculateOverallSyllabusProgress(
+            state.study.chapters,
+            state.study.tests,
+            state.study.mistakes,
+          );
           const dueRevs = getDueRevisions(state.study.chapters, todayIso);
           const nextExam = getUpcomingExams(state.study.exams, todayIso)[0];
           const msg = [
-            `Syllabus completion: ${syllabus.percentage}% (${syllabus.completedChapters}/${syllabus.totalChapters} chapters).`,
-            `Today: ${todaySum.completedCount} completed, ${todaySum.pendingCount} pending (${todaySum.doneMinutes}/${todaySum.targetMinutes} min).`,
+            syllabus.configured
+              ? `Syllabus: ${syllabus.percentage}% (${syllabus.completedChapters}/${syllabus.totalChapters} chapters completed, ${syllabus.masteredChapters} mastered).`
+              : 'Syllabus: Not configured yet.',
+            `Today: ${todaySum.completedCount} completed, ${todaySum.pendingCount} pending (${todaySum.verifiedFocusedMinutesToday}m verified focused).`,
             `Revisions due: ${dueRevs.length}.`,
             nextExam ? `Next exam: ${nextExam.name} in ${nextExam.daysRemaining} days.` : 'No upcoming exams scheduled.',
           ].join(' ');
@@ -2416,11 +2520,19 @@ export default function App() {
     if (op.kind === 'chat') {
       stopGeneration();
     } else if (op.kind === 'focus') {
-      setFocusTimer((prev) => ({ ...prev, running: false }));
+      const nowMs = Date.now();
+      setTimerNowMs(nowMs);
+      setState((prev) => ({
+        ...prev,
+        study: {
+          ...prev.study,
+          activeTimer: pauseActiveTimer(prev.study.activeTimer, nowMs),
+        },
+      }));
       logHistory({
         category: 'study',
-        title: 'Focus session paused from Task Ribbon',
-        detail: 'Timer stopped by user.',
+        title: 'Study timer paused from Task Ribbon',
+        detail: 'Paused time is excluded from verified focus.',
         riskLevel: 'T1',
         status: 'cancelled',
         durationMs: 1,
@@ -2428,54 +2540,187 @@ export default function App() {
     }
   };
 
-  // --- Focus Session Completion ---
-  const handleCompleteFocusSession = () => {
-    const elapsedMin = Math.max(
-      1,
-      Math.round((focusTimer.totalSeconds - focusTimer.remainingSeconds) / 60) ||
-        Math.round(focusTimer.totalSeconds / 60),
-    );
-    const task = state.study.tasks.find((t) => t.id === focusTimer.selectedTaskId);
-    setFocusTimer((prev) => ({ ...prev, running: false, remainingSeconds: prev.totalSeconds }));
+  // --- Persistent Study Timer Actions (Excludes paused time, prevents double-counting) ---
+  const handleTimerStart = () => {
+    const nowMs = Date.now();
+    setTimerNowMs(nowMs);
+    setState((prev) => ({
+      ...prev,
+      study: {
+        ...prev.study,
+        activeTimer: startActiveTimer(prev.study.activeTimer, nowMs),
+      },
+    }));
+  };
+
+  const handleTimerPause = () => {
+    const nowMs = Date.now();
+    setTimerNowMs(nowMs);
+    setState((prev) => ({
+      ...prev,
+      study: {
+        ...prev.study,
+        activeTimer: pauseActiveTimer(prev.study.activeTimer, nowMs),
+      },
+    }));
+  };
+
+  const handleTimerResume = () => {
+    const nowMs = Date.now();
+    setTimerNowMs(nowMs);
+    setState((prev) => ({
+      ...prev,
+      study: {
+        ...prev.study,
+        activeTimer: resumeActiveTimer(prev.study.activeTimer, nowMs),
+      },
+    }));
+  };
+
+  const handleTimerFinish = () => {
+    const nowMs = Date.now();
+    setTimerNowMs(nowMs);
+    const outcome = finishActiveTimer(state.study.activeTimer, state.study, nowMs);
 
     setState((prev) => ({
       ...prev,
       study: {
         ...prev.study,
-        focusSessions: [
-          {
-            id: uid('fs'),
-            taskId: task?.id,
-            taskTitle: task?.title || 'General Self-Study',
-            subjectId: task?.subjectId,
-            durationMinutes: elapsedMin,
-            mode: focusTimer.mode,
-            completedAt: Date.now(),
-            completed: true,
-          },
-          ...prev.study.focusSessions,
-        ],
-        tasks: task
-          ? prev.study.tasks.map((t) =>
-              t.id === task.id ? { ...t, actualMinutes: t.actualMinutes + elapsedMin } : t,
-            )
-          : prev.study.tasks,
+        activeTimer: outcome.nextTimer,
+        focusSessions: outcome.session
+          ? [outcome.session, ...prev.study.focusSessions]
+          : prev.study.focusSessions,
+        tasks:
+          outcome.session?.taskId
+            ? prev.study.tasks.map((t) =>
+                t.id === outcome.session!.taskId
+                  ? { ...t, actualMinutes: t.actualMinutes + outcome.session!.durationMinutes }
+                  : t,
+              )
+            : prev.study.tasks,
       },
     }));
 
-    logHistory({
-      category: 'study',
-      title: `Logged ${elapsedMin}m ${focusTimer.mode} session`,
-      detail: task ? task.title : 'General Self-Study',
-      riskLevel: 'T1',
-      status: 'success',
-      durationMs: 4,
+    if (outcome.session) {
+      logHistory({
+        category: 'study',
+        title: `Logged ${outcome.session.durationMinutes}m verified ${outcome.session.mode} session`,
+        detail: outcome.session.taskTitle,
+        riskLevel: 'T1',
+        status: 'success',
+        durationMs: 4,
+      });
+      setBannerNotice({
+        title: 'Study Session Logged',
+        body: `${outcome.session.durationMinutes}m verified focused time recorded (paused time excluded).`,
+        tone: 'cyan',
+      });
+    } else if (!outcome.alreadyLogged) {
+      setBannerNotice({
+        title: 'Session Too Short',
+        body: 'Sessions need at least 15 seconds of active focus to be recorded.',
+        tone: 'amber',
+      });
+    }
+  };
+
+  const handleTimerCancel = () => {
+    setState((prev) => ({
+      ...prev,
+      study: {
+        ...prev.study,
+        activeTimer: createIdleActiveTimer(prev.study.activeTimer.plannedMinutes),
+      },
+    }));
+  };
+
+  // --- Digital Habits & Focus Intelligence Handlers (Legitimate Android UsageStatsManager) ---
+  const handleCheckAndSyncDigitalHabits = async () => {
+    const perm = await checkAndroidUsagePermission();
+    if (perm.status !== 'granted') {
+      setState((prev) => ({
+        ...prev,
+        digitalHabits: { ...prev.digitalHabits, permissionStatus: perm.status },
+      }));
+      setBannerNotice({
+        title: 'Digital Habits Status',
+        body: perm.detail,
+        tone: 'amber',
+      });
+      return;
+    }
+
+    const syncResult = await syncAndroidUsageSummaries({
+      days: state.digitalHabits.dateRangeDays,
+      studyWindows: state.study.profile.availableStudyWindows,
+      customCategories: state.digitalHabits.customCategories,
     });
+    setState((prev) => ({
+      ...prev,
+      digitalHabits: {
+        ...prev.digitalHabits,
+        enabled: true,
+        permissionStatus: syncResult.permissionStatus,
+        lastSyncedAt: syncResult.syncedAt || prev.digitalHabits.lastSyncedAt,
+        dailySummaries: syncResult.ok ? syncResult.summaries : prev.digitalHabits.dailySummaries,
+      },
+    }));
     setBannerNotice({
-      title: 'Session Logged',
-      body: `${elapsedMin} minutes recorded in Focus Room history.`,
-      tone: 'cyan',
+      title: syncResult.ok ? 'Usage Summary Synced' : 'Usage Sync',
+      body: syncResult.message,
+      tone: syncResult.ok ? 'cyan' : 'amber',
     });
+  };
+
+  const handleOpenAndroidUsageSettings = async () => {
+    const res = await openAndroidUsageAccessSettings();
+    setBannerNotice({
+      title: 'Android Usage Access',
+      body: res.message,
+      tone: res.opened ? 'cyan' : 'amber',
+    });
+  };
+
+  const handleGenerateDigitalHabitsReport = async () => {
+    if (!state.digitalHabits.shareWithAi || isGeneratingHabitsReport) return;
+    const promptCtx = buildDigitalHabitsAiPromptContext(state.digitalHabits);
+    if (!promptCtx.allowed) {
+      setBannerNotice({ title: 'AI Focus Report', body: promptCtx.summaryText, tone: 'amber' });
+      return;
+    }
+    setIsGeneratingHabitsReport(true);
+    try {
+      const response = await completeOneShotAI({
+        provider: state.settings.providers.activeProvider,
+        settings: state.settings.providers,
+        apiKeys,
+        systemInstruction:
+          'You are KYROS Focus Coach. Produce a concise, supportive, non-shaming focus report grounded ONLY in the measured Android UsageStatsManager summary provided. Clearly separate Measured Facts, Observations, and Unknowns (never guess video or message content). Give 3 practical actions aligned with the student study schedule.',
+        prompt: promptCtx.summaryText,
+      });
+      const dates = state.digitalHabits.dailySummaries.map((d) => d.date).sort();
+      const report = {
+        id: uid('dhrep'),
+        createdAt: Date.now(),
+        dateRangeStart: dates[0] || getTodayIso(),
+        dateRangeEnd: dates[dates.length - 1] || getTodayIso(),
+        provider: state.settings.providers.activeProvider,
+        model: response.model,
+        markdown: response.text,
+      };
+      setState((prev) => ({
+        ...prev,
+        digitalHabits: {
+          ...prev.digitalHabits,
+          aiReports: [report, ...prev.digitalHabits.aiReports].slice(0, 12),
+        },
+      }));
+    } catch (err) {
+      const normalized = normalizeChatError(err);
+      setBannerNotice({ title: normalized.title, body: normalized.summary, tone: 'rose' });
+    } finally {
+      setIsGeneratingHabitsReport(false);
+    }
   };
 
   // --- Backup & Syllabus JSON Downloads ---
@@ -2698,7 +2943,13 @@ export default function App() {
 
         {/* Content + Optional Desktop Right Activity Panel */}
         <div className="flex-1 flex min-w-0">
-          <main className="flex-1 min-w-0 px-4 sm:px-6 py-5 pb-24 md:pb-8 max-w-6xl w-full mx-auto">
+          <main
+            className={`flex-1 min-w-0 max-w-6xl w-full mx-auto ${
+              activeTab === 'chat'
+                ? 'px-2.5 sm:px-6 pt-2.5 pb-20 md:py-5 md:pb-8'
+                : 'px-4 sm:px-6 py-4 pb-24 md:py-5 md:pb-8'
+            }`}
+          >
             {activeTab === 'home' && (
               <HomeView
                 coreState={coreState}
@@ -2751,11 +3002,12 @@ export default function App() {
                 conversations={state.conversations}
                 activeConversationId={activeConversationId}
                 providers={state.settings.providers}
-                coreState={voice.listening ? 'listening' : voice.transcribing ? 'thinking' : coreState}
+                coreState={voice.listening ? 'listening' : coreState}
                 geminiConfigured={Boolean(envStatus?.gemini.configured)}
                 openaiConfigured={Boolean(envStatus?.openai.configured)}
                 isGenerating={coreState === 'thinking'}
                 includeStudyContext={includeStudyContext}
+                voiceSupported={voice.isSupported}
                 onToggleStudyContext={setIncludeStudyContext}
                 onSelectConversation={setActiveConversationId}
                 onCreateConversation={() => {
@@ -2769,7 +3021,7 @@ export default function App() {
                       {
                         id: uid('msg'),
                         role: 'assistant' as const,
-                        content: 'New session ready. How can I assist you?',
+                        content: 'New conversation ready. Ask a question, switch models with `/model`, or check your study plan.',
                         timestamp: Date.now(),
                         provider: 'direct' as const,
                       },
@@ -2780,6 +3032,12 @@ export default function App() {
                     conversations: [newConv, ...prev.conversations],
                   }));
                   setActiveConversationId(newConv.id);
+                }}
+                onRenameConversation={(id, title) => {
+                  setState((prev) => ({
+                    ...prev,
+                    conversations: prev.conversations.map((c) => (c.id === id ? { ...c, title } : c)),
+                  }));
                 }}
                 onDeleteConversation={(id) => {
                   setState((prev) => {
@@ -2801,14 +3059,46 @@ export default function App() {
                   }))
                 }
                 onSelectModel={handleSwitchModel}
-                onSendMessage={(content) => void sendChatMessage(content)}
+                onSendMessage={(content, attachments) => void sendChatMessage(content, { attachments })}
                 onStopGeneration={stopGeneration}
                 onRegenerateLast={() => {
                   const conv = state.conversations.find((c) => c.id === activeConversationId);
                   if (!conv) return;
+                  const lastMsg = conv.messages[conv.messages.length - 1];
                   const lastUser = [...conv.messages].reverse().find((m) => m.role === 'user');
                   if (!lastUser) return;
-                  void sendChatMessage(lastUser.content);
+                  void sendChatMessage(lastUser.content, {
+                    attachments: lastUser.attachments,
+                    retryReplaceAssistantId: lastMsg?.role === 'assistant' ? lastMsg.id : undefined,
+                  });
+                }}
+                onRetryLastError={() => {
+                  const conv = state.conversations.find((c) => c.id === activeConversationId);
+                  if (!conv) return;
+                  const lastMsg = conv.messages[conv.messages.length - 1];
+                  const lastUser = [...conv.messages].reverse().find((m) => m.role === 'user');
+                  if (!lastUser || !lastMsg || lastMsg.role !== 'assistant') return;
+                  void sendChatMessage(lastUser.content, {
+                    attachments: lastUser.attachments,
+                    retryReplaceAssistantId: lastMsg.id,
+                  });
+                }}
+                onFeedbackMessage={(messageId, feedback) => {
+                  setState((prev) => ({
+                    ...prev,
+                    conversations: prev.conversations.map((c) =>
+                      c.id === activeConversationId
+                        ? {
+                            ...c,
+                            messages: c.messages.map((m) =>
+                              m.id === messageId
+                                ? { ...m, feedback: m.feedback === feedback ? undefined : feedback }
+                                : m,
+                            ),
+                          }
+                        : c,
+                    ),
+                  }));
                 }}
                 onSpeakText={speakText}
                 onOpenVoice={() => setVoiceOpen(true)}
@@ -2818,9 +3108,12 @@ export default function App() {
             {activeTab === 'study' && (
               <StudyManagerView
                 study={state.study}
+                digitalHabits={state.digitalHabits}
                 activeTab={studyTab}
-                focusTimer={focusTimer}
+                timerNowMs={timerNowMs}
+                isGeneratingHabitsReport={isGeneratingHabitsReport}
                 onSelectTab={setStudyTab}
+                onOpenProfileSettings={() => navigateTo('more', 'profile_goals')}
                 onAddSubject={(name, color, targetHours) => {
                   setState((prev) => ({
                     ...prev,
@@ -2855,6 +3148,44 @@ export default function App() {
                     durationMs: 3,
                   });
                 }}
+                onApplyGeneratedTasks={(newTasks) => {
+                  setState((prev) => ({
+                    ...prev,
+                    study: {
+                      ...prev.study,
+                      tasks: [
+                        ...newTasks.map((t) => ({ ...t, id: uid('task') })),
+                        ...prev.study.tasks,
+                      ],
+                    },
+                  }));
+                }}
+                onApplyMissedRecovery={(proposals: RescheduleProposal[]) => {
+                  const byId = new Map(proposals.map((p) => [p.taskId, p]));
+                  setState((prev) => ({
+                    ...prev,
+                    study: {
+                      ...prev.study,
+                      tasks: prev.study.tasks.map((t) => {
+                        const prop = byId.get(t.id);
+                        if (!prop) return t;
+                        return {
+                          ...t,
+                          date: prop.toDate,
+                          status: 'pending',
+                          rescheduledFrom: t.rescheduledFrom || t.date,
+                          rescheduledCount: (t.rescheduledCount || 0) + 1,
+                          reason: prop.reason,
+                        };
+                      }),
+                    },
+                  }));
+                  setBannerNotice({
+                    title: 'Schedule Recovered',
+                    body: `Rescheduled ${proposals.length} task(s) across upcoming study capacity.`,
+                    tone: 'cyan',
+                  });
+                }}
                 onToggleTask={(taskId) => {
                   const target = state.study.tasks.find((t) => t.id === taskId);
                   const nextStatus = target?.status === 'completed' ? 'pending' : 'completed';
@@ -2863,16 +3194,7 @@ export default function App() {
                     study: {
                       ...prev.study,
                       tasks: prev.study.tasks.map((t) =>
-                        t.id === taskId
-                          ? {
-                              ...t,
-                              status: nextStatus,
-                              actualMinutes:
-                                nextStatus === 'completed' && t.actualMinutes === 0
-                                  ? t.estimatedMinutes
-                                  : t.actualMinutes,
-                            }
-                          : t,
+                        t.id === taskId ? { ...t, status: nextStatus } : t,
                       ),
                     },
                   }));
@@ -2892,7 +3214,16 @@ export default function App() {
                     ...prev,
                     study: {
                       ...prev.study,
-                      tasks: prev.study.tasks.map((t) => (t.id === taskId ? { ...t, date: newDate } : t)),
+                      tasks: prev.study.tasks.map((t) =>
+                        t.id === taskId
+                          ? {
+                              ...t,
+                              date: newDate,
+                              rescheduledFrom: t.rescheduledFrom || t.date,
+                              rescheduledCount: (t.rescheduledCount || 0) + 1,
+                            }
+                          : t,
+                      ),
                     },
                   }));
                 }}
@@ -2939,6 +3270,57 @@ export default function App() {
                     },
                   }));
                 }}
+                onAddChapterTopic={(chapterId, topicTitle) => {
+                  setState((prev) => ({
+                    ...prev,
+                    study: {
+                      ...prev.study,
+                      chapters: prev.study.chapters.map((ch) =>
+                        ch.id === chapterId
+                          ? {
+                              ...ch,
+                              topics: [
+                                ...ch.topics,
+                                { id: uid('top'), title: topicTitle, completed: false, status: 'not_started' },
+                              ],
+                            }
+                          : ch,
+                      ),
+                    },
+                  }));
+                }}
+                onUpdateChapterStatus={(chapterId, status: SyllabusItemStatus) => {
+                  const todayIso = getTodayIso();
+                  setState((prev) => ({
+                    ...prev,
+                    study: {
+                      ...prev.study,
+                      chapters: prev.study.chapters.map((ch) =>
+                        ch.id === chapterId
+                          ? {
+                              ...ch,
+                              status,
+                              startedAt: ch.startedAt || (status !== 'not_started' ? todayIso : undefined),
+                              completedAt: status === 'completed' ? todayIso : ch.completedAt,
+                            }
+                          : ch,
+                      ),
+                    },
+                  }));
+                }}
+                onToggleChapterMastered={(chapterId, mastered, evidence) => {
+                  setState((prev) => ({
+                    ...prev,
+                    study: {
+                      ...prev.study,
+                      chapters: prev.study.chapters.map((ch) =>
+                        ch.id === chapterId
+                          ? { ...ch, mastered, masteryEvidence: mastered ? evidence : undefined }
+                          : ch,
+                      ),
+                    },
+                  }));
+                }}
                 onUpdateChapterMeta={(chapterId, patch) => {
                   setState((prev) => ({
                     ...prev,
@@ -2963,11 +3345,12 @@ export default function App() {
                           title: ch.title,
                           topics: ch.topics.map((t) => ({ id: uid('top'), title: t, completed: false })),
                           stages: { C: false, N: false, Q: false, T: false, R: false },
+                          status: 'not_started',
+                          mastered: false,
                           difficulty: ch.difficulty,
-                          confidence: 2,
+                          confidence: 0,
                           priority: ch.priority,
                           notes: '',
-                          nextRevisionDue: addDaysIso(getTodayIso(), 1),
                           revisionCount: 0,
                         },
                       ],
@@ -3017,11 +3400,11 @@ export default function App() {
                   }));
                   setBannerNotice({
                     title: 'Syllabus Imported',
-                    body: `${parsed.chapters.length} chapters loaded into Study Manager.`,
+                    body: `${parsed.chapters.length} chapters loaded into Study Hub.`,
                     tone: 'cyan',
                   });
                 }}
-                onCompleteRevision={(chapterId, confidenceAfter, questionsSolved) => {
+                onCompleteRevision={(chapterId, confidenceAfter, questionsSolved, notes) => {
                   const todayIso = getTodayIso();
                   const ch = state.study.chapters.find((c) => c.id === chapterId);
                   if (!ch) return;
@@ -3040,6 +3423,7 @@ export default function App() {
                           ? {
                               ...c,
                               confidence: confidenceAfter,
+                              status: c.status === 'needs_revision' ? 'completed' : c.status,
                               stages: { ...c.stages, R: true },
                               lastRevisedAt: Date.now(),
                               nextRevisionDue: nextDue,
@@ -3056,6 +3440,7 @@ export default function App() {
                           confidenceAfter,
                           questionsSolved,
                           nextDueDate: nextDue,
+                          notes: notes?.trim() || undefined,
                         },
                         ...prev.study.revisionHistory,
                       ],
@@ -3069,6 +3454,26 @@ export default function App() {
                     status: 'success',
                     durationMs: 4,
                   });
+                }}
+                onStartRevisionTimer={(chapter) => {
+                  const nowMs = Date.now();
+                  setTimerNowMs(nowMs);
+                  setState((prev) => ({
+                    ...prev,
+                    study: {
+                      ...prev.study,
+                      activeTimer: startActiveTimer(prev.study.activeTimer, nowMs, {
+                        mode: 'focus',
+                        sessionType: 'revision',
+                        plannedMinutes: 30,
+                        subjectId: chapter.subjectId,
+                        chapterId: chapter.id,
+                        selectedTaskId: '',
+                        notes: `Revision: ${chapter.title}`,
+                      }),
+                    },
+                  }));
+                  setStudyTab('focus');
                 }}
                 onUpdateRevisionIntervals={(intervals) => {
                   setState((prev) => ({
@@ -3157,105 +3562,54 @@ export default function App() {
                   }));
                 }}
                 onStartFocusTask={startFocusForTask}
-                onFocusStartPause={() => setFocusTimer((prev) => ({ ...prev, running: !prev.running }))}
-                onFocusReset={() =>
-                  setFocusTimer((prev) => ({ ...prev, running: false, remainingSeconds: prev.totalSeconds }))
-                }
-                onFocusSetPreset={(minutes, mode) =>
-                  setFocusTimer((prev) => ({
+                onTimerStart={handleTimerStart}
+                onTimerPause={handleTimerPause}
+                onTimerResume={handleTimerResume}
+                onTimerFinish={handleTimerFinish}
+                onTimerCancel={handleTimerCancel}
+                onUpdateTimerMeta={(patch) => {
+                  setState((prev) => ({
                     ...prev,
-                    running: false,
-                    mode,
-                    totalSeconds: minutes * 60,
-                    remainingSeconds: minutes * 60,
-                  }))
-                }
-                onFocusSelectTask={(taskId) => setFocusTimer((prev) => ({ ...prev, selectedTaskId: taskId }))}
-                onFocusCompleteSession={handleCompleteFocusSession}
+                    study: {
+                      ...prev.study,
+                      activeTimer: { ...prev.study.activeTimer, ...patch },
+                    },
+                  }));
+                }}
+                onCheckAndSyncDigitalHabits={() => void handleCheckAndSyncDigitalHabits()}
+                onOpenAndroidUsageSettings={() => void handleOpenAndroidUsageSettings()}
+                onUpdateDigitalHabits={(patch) => {
+                  setState((prev) => ({
+                    ...prev,
+                    digitalHabits: { ...prev.digitalHabits, ...patch },
+                  }));
+                }}
+                onSetAppCategory={(pkg: string, category: AppUsageCategory) => {
+                  setState((prev) => ({
+                    ...prev,
+                    digitalHabits: {
+                      ...prev.digitalHabits,
+                      customCategories: { ...prev.digitalHabits.customCategories, [pkg]: category },
+                    },
+                  }));
+                }}
+                onClearUsageData={() => {
+                  setState((prev) => ({
+                    ...prev,
+                    digitalHabits: {
+                      ...prev.digitalHabits,
+                      dailySummaries: [],
+                      aiReports: [],
+                      lastSyncedAt: null,
+                    },
+                  }));
+                }}
+                onGenerateDigitalHabitsReport={() => void handleGenerateDigitalHabitsReport()}
                 onLaunchCoachPrompt={(prompt) => {
                   setIncludeStudyContext(true);
                   setActiveTab('chat');
-                  sendChatMessage(prompt);
+                  void sendChatMessage(prompt);
                 }}
-              />
-            )}
-
-            {activeTab === 'terminal' && (
-              <TerminalActivityView
-                history={state.history}
-                pendingApprovals={pendingApprovals}
-                hermesConnected={hermesStatus.connected}
-                consoleOutputs={consoleOutputs}
-                onExecuteCommand={executeParsedCommand}
-                onReviewApproval={(req) => setActiveApprovalModal(req)}
-                onRequestClearHistory={() =>
-                  enqueueApproval({
-                    title: 'Clear Task History',
-                    action: 'Clear Task History',
-                    target: 'Local KYROS Task History Log',
-                    expectedEffect: 'Permanently removes all entries from local task history.',
-                    riskLevel: 'T2',
-                  })
-                }
-              />
-            )}
-
-            {activeTab === 'files' && (
-              <FilesView
-                files={state.files}
-                bridgeConnected={hermesStatus.connected}
-                onCreateFile={(file) => {
-                  const now = Date.now();
-                  const created: WorkspaceFile = {
-                    ...file,
-                    id: uid('file'),
-                    createdAt: now,
-                    updatedAt: now,
-                    source: 'browser-workspace',
-                  };
-                  setState((prev) => ({ ...prev, files: [created, ...prev.files] }));
-                  logHistory({
-                    category: 'file',
-                    title: `Created file: ${file.name}`,
-                    detail: `Saved to browser workspace (${file.folder}).`,
-                    riskLevel: 'T1',
-                    status: 'success',
-                    durationMs: 4,
-                  });
-                }}
-                onUpdateFileContent={(id, content) => {
-                  setState((prev) => ({
-                    ...prev,
-                    files: prev.files.map((f) =>
-                      f.id === id
-                        ? { ...f, content, sizeBytes: new Blob([content]).size, updatedAt: Date.now() }
-                        : f,
-                    ),
-                  }));
-                }}
-                onMoveToTrash={(id) => {
-                  setState((prev) => ({
-                    ...prev,
-                    files: prev.files.map((f) => (f.id === id ? { ...f, trashedAt: Date.now() } : f)),
-                  }));
-                }}
-                onRestoreFromTrash={(id) => {
-                  setState((prev) => ({
-                    ...prev,
-                    files: prev.files.map((f) => (f.id === id ? { ...f, trashedAt: undefined } : f)),
-                  }));
-                }}
-                onRequestPermanentDelete={(file) =>
-                  enqueueApproval({
-                    title: `Permanently delete ${file.name}`,
-                    action: 'Permanent File Deletion',
-                    target: `${file.folder}/${file.name}`,
-                    expectedEffect:
-                      'Irreversibly removes this file from your browser workspace storage. Cannot be recovered from Trash.',
-                    riskLevel: 'T2',
-                    payload: { fileId: file.id },
-                  })
-                }
               />
             )}
 
@@ -3264,13 +3618,79 @@ export default function App() {
                 {moreSubView === 'hub' && (
                   <MoreHubPanel
                     onSelectSubView={setMoreSubView}
-                    onOpenTerminalHistory={() => setActiveTab('terminal')}
+                    onOpenStudySubTab={(sub) => navigateTo('study', sub)}
                     memoryCount={state.memories.length}
                     shortcutCount={state.shortcuts.length}
                     dailyTaskCount={state.creatorLife.dailyTasks.filter((t) => t.status !== 'completed').length}
                     videoProjectCount={state.creatorLife.videoProjects.length}
                     calendarEventCount={state.creatorLife.calendarEvents.length}
                     reminderCount={state.creatorLife.reminders.filter((r) => r.status === 'active').length}
+                    dueRevisionsCount={getDueRevisions(state.study.chapters, getTodayIso()).length}
+                  />
+                )}
+                {moreSubView === 'profile_goals' && (
+                  <ProfileGoalsView
+                    profile={state.study.profile}
+                    onUpdateProfile={(patch) =>
+                      setState((prev) => ({
+                        ...prev,
+                        study: { ...prev.study, profile: { ...prev.study.profile, ...patch } },
+                      }))
+                    }
+                    onBack={() => setMoreSubView('hub')}
+                  />
+                )}
+                {moreSubView === 'appearance' && (
+                  <AppearanceView
+                    settings={state.settings}
+                    onUpdateSettings={(patch) =>
+                      setState((prev) => ({
+                        ...prev,
+                        settings: { ...prev.settings, ...patch },
+                      }))
+                    }
+                    onBack={() => setMoreSubView('hub')}
+                  />
+                )}
+                {moreSubView === 'privacy_permissions' && (
+                  <PrivacyPermissionsView
+                    settings={state.settings}
+                    studyProfile={state.study.profile}
+                    digitalHabits={state.digitalHabits}
+                    accessibilityEnabled={accessibilityEnabled}
+                    onUpdateSettings={(patch) =>
+                      setState((prev) => ({
+                        ...prev,
+                        settings: { ...prev.settings, ...patch },
+                      }))
+                    }
+                    onUpdateProfile={(patch) =>
+                      setState((prev) => ({
+                        ...prev,
+                        study: { ...prev.study, profile: { ...prev.study.profile, ...patch } },
+                      }))
+                    }
+                    onUpdateDigitalHabits={(patch) =>
+                      setState((prev) => ({
+                        ...prev,
+                        digitalHabits: { ...prev.digitalHabits, ...patch },
+                      }))
+                    }
+                    onOpenAndroidUsageSettings={() => void handleOpenAndroidUsageSettings()}
+                    onRequestAccessibility={() => void handleRequestAccessibility()}
+                    onClearUsageData={() =>
+                      setState((prev) => ({
+                        ...prev,
+                        digitalHabits: {
+                          ...prev.digitalHabits,
+                          dailySummaries: [],
+                          aiReports: [],
+                          lastSyncedAt: null,
+                        },
+                      }))
+                    }
+                    onOpenMemoryVault={() => setMoreSubView('memory')}
+                    onBack={() => setMoreSubView('hub')}
                   />
                 )}
                 {moreSubView === 'command_center' && (
@@ -3697,6 +4117,8 @@ export default function App() {
                   <DailyBriefingView
                     history={state.creatorLife.briefingHistory}
                     settings={state.creatorLife.briefingSettings}
+                    study={state.study}
+                    digitalHabits={state.digitalHabits}
                     onGenerateBriefing={async () => {
                       await runCommandText('morning briefing');
                     }}
@@ -4009,7 +4431,6 @@ export default function App() {
                     hermesStatus={hermesStatus}
                     ttsStatus={ttsStatus}
                     ttsPlaybackStatus={ttsPlaybackStatus}
-                    whisperStatus={voice.whisperStatus}
                     accessibilityEnabled={accessibilityEnabled}
                     onUpdateApiKeys={handleUpdateApiKeys}
                     onReplaceApiKeys={handleReplaceApiKeys}
@@ -4074,7 +4495,6 @@ export default function App() {
                       speakText('All KYROS systems are nominal. Your voice engine is online and ready.');
                     }}
                     onRefreshTtsStatus={refreshTtsStatus}
-                    onPreloadWhisper={() => void voice.preloadWhisper()}
                     onRequestAccessibility={() => void handleRequestAccessibility()}
                     onExportBackup={() => {
                       triggerJsonDownload(`kyros-backup-${getTodayIso()}.json`, serializeBackup(state, apiKeys));
@@ -4150,13 +4570,13 @@ export default function App() {
 
               <div className="flex-1 min-h-0 flex flex-col">
                 <div className="flex items-center justify-between text-xs mb-2">
-                  <span className="text-slate-400 font-medium">Activity Feed</span>
+                  <span className="text-slate-400 font-medium">Study Performance</span>
                   <button
                     type="button"
-                    onClick={() => navigateTo('terminal')}
-                    className="text-cyan-300 hover:text-cyan-200 cursor-pointer"
+                    onClick={() => navigateTo('study', 'performance')}
+                    className="text-[#20C8F5] hover:text-cyan-200 cursor-pointer"
                   >
-                    All
+                    Monitor
                   </button>
                 </div>
                 <ul className="space-y-2 overflow-y-auto flex-1 pr-1">
@@ -4184,10 +4604,11 @@ export default function App() {
         </div>
       </div>
 
-      {/* Mobile Bottom Navigation Bar */}
+      {/* Mobile Bottom Navigation Bar — Exactly 4 Primary Tabs: Home, Chat, Study, More */}
       <nav
         aria-label="Mobile Primary Navigation"
-        className="md:hidden fixed bottom-0 left-0 right-0 z-40 h-16 bg-[#060b1c]/95 backdrop-blur-xl border-t border-cyan-500/20 grid grid-cols-6 items-center px-1"
+        data-testid="mobile-bottom-nav"
+        className="md:hidden fixed bottom-0 left-0 right-0 z-40 h-16 bg-[#0D1B2D]/95 backdrop-blur-xl border-t border-slate-800/90 grid grid-cols-4 items-center px-2"
       >
         {PRIMARY_NAV.map((item) => {
           const Icon = item.icon;
@@ -4199,11 +4620,11 @@ export default function App() {
               onClick={() => navigateTo(item.id, item.id === 'more' ? 'hub' : undefined)}
               aria-current={active ? 'page' : undefined}
               className={`min-h-[48px] flex flex-col items-center justify-center gap-1 rounded-xl transition-colors cursor-pointer ${
-                active ? 'text-cyan-300' : 'text-slate-400'
+                active ? 'text-[#20C8F5]' : 'text-[#91A3B8]'
               }`}
             >
               <Icon className="w-5 h-5" />
-              <span className="text-[10px] font-medium leading-none">{item.shortLabel}</span>
+              <span className="text-[11px] font-medium leading-none">{item.shortLabel}</span>
             </button>
           );
         })}

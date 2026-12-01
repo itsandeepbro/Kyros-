@@ -39,15 +39,11 @@ export const VoiceOverlay: React.FC<VoiceOverlayProps> = ({
 
   if (!open) return null;
 
-  const sttProvider = voiceSettings.sttProvider || 'whisper-base';
-
   const orbState: KyrosCoreState = voice.errorMessage
     ? 'error'
     : voice.listening
       ? 'listening'
-      : voice.transcribing
-        ? 'thinking'
-        : coreState;
+      : coreState;
 
   const handleSend = () => {
     const clean = manualText.trim();
@@ -79,7 +75,7 @@ export const VoiceOverlay: React.FC<VoiceOverlayProps> = ({
         <div className="w-full flex items-center justify-between mb-3">
           <div className="text-left">
             <div className="font-mono-tabular text-[11px] uppercase tracking-wider text-cyan-300">
-              {voice.transcribing ? 'KYROS • TRANSCRIBING' : getCoreStateBadge(orbState)}
+              {getCoreStateBadge(orbState)}
             </div>
             <h2 className="font-display text-lg font-semibold text-white">KYROS Voice Command</h2>
           </div>
@@ -117,7 +113,7 @@ export const VoiceOverlay: React.FC<VoiceOverlayProps> = ({
             size="lg"
             state={orbState}
             micLevel={voice.micLevel}
-            showMicIcon={!voice.listening && !voice.transcribing && orbState !== 'speaking'}
+            showMicIcon={!voice.listening && orbState !== 'speaking'}
             onClick={voice.listening ? voice.stopListening : voice.startTapToTalk}
             ariaLabel={voice.listening ? 'Stop listening' : 'Tap to speak to KYROS'}
           />
@@ -143,38 +139,19 @@ export const VoiceOverlay: React.FC<VoiceOverlayProps> = ({
         </div>
 
         <p className="text-sm font-medium text-white">
-          {voice.transcribing
-            ? 'Transcribing with Whisper Base...'
-            : voice.listening
-              ? voiceSettings.wakeWordEnabled
-                ? 'Wake Word Active — Say "Kyros..."'
-                : 'Listening...'
-              : coreState === 'speaking'
-                ? 'KYROS is speaking...'
-                : 'Tap Orb to Speak'}
+          {voice.listening
+            ? voiceSettings.wakeWordEnabled
+              ? 'Wake Word Active — Say "Kyros..."'
+              : 'Listening...'
+            : coreState === 'speaking'
+              ? 'KYROS is speaking...'
+              : 'Tap Orb to Speak'}
         </p>
         <p className="text-xs text-slate-400 mt-1">{voice.statusText}</p>
 
-        {sttProvider === 'whisper-base' && voice.whisperStatus.state === 'loading' && (
-          <div className="mt-2.5 w-full rounded-xl bg-cyan-500/10 border border-cyan-400/30 px-3 py-2 text-left">
-            <div className="flex items-center justify-between text-[11px] font-mono-tabular text-cyan-200 mb-1">
-              <span>Loading Whisper Base (q8)</span>
-              <span>{voice.whisperStatus.progress}%</span>
-            </div>
-            <div className="h-1.5 w-full rounded-full bg-slate-900 overflow-hidden">
-              <div
-                className="h-full bg-gradient-to-r from-cyan-400 to-blue-500 transition-all duration-200"
-                style={{ width: `${Math.max(8, voice.whisperStatus.progress)}%` }}
-              />
-            </div>
-          </div>
-        )}
-
         {!voice.isSupported && (
           <div className="mt-3 w-full rounded-xl bg-amber-500/10 border border-amber-400/25 px-3 py-2 text-xs text-amber-200 text-left">
-            {sttProvider === 'whisper-base'
-              ? 'Microphone capture is unavailable in this runtime. Type your command below to execute immediately.'
-              : 'Browser SpeechRecognition is unavailable in this runtime. Switch STT Engine to Whisper Base in Settings or type below.'}
+            Browser SpeechRecognition is unavailable in this runtime. Type your command below to execute immediately.
           </div>
         )}
 
