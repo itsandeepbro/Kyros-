@@ -8,6 +8,8 @@ export type PrimaryNavTab =
 
 export type MoreSubView =
   | 'hub'
+  | 'voice_studio'
+  | 'ai_runtime'
   | 'profile_goals'
   | 'appearance'
   | 'privacy_permissions'
@@ -526,7 +528,17 @@ export interface HermesStatus {
   };
 }
 
-export type TtsProviderId = 'elevenlabs' | 'gemini' | 'opensource' | 'device';
+export type TtsProviderId =
+  | 'elevenlabs'
+  | 'gemini'
+  | 'openai_tts'
+  | 'android_native'
+  | 'opensource'
+  | 'device';
+
+export type VoiceProfileId = 'ares' | 'jarvis' | 'hindi' | 'nova';
+
+export type AiRuntimeMode = 'fully_offline' | 'hybrid' | 'cloud_preferred';
 
 export type SttProviderId = 'browser';
 
@@ -555,6 +567,12 @@ export interface TtsStatusSnapshot {
     defaultVoice: GeminiTtsVoiceName;
     voices: GeminiTtsVoiceName[];
   };
+  openai_tts?: {
+    configured: boolean;
+    model: string;
+    defaultVoice: string;
+    voices: string[];
+  };
   opensource?: {
     configured: boolean;
     engine: string;
@@ -565,9 +583,10 @@ export interface TtsStatusSnapshot {
 
 export interface TtsPlaybackStatus {
   provider: TtsProviderId;
-  state: 'idle' | 'fetching' | 'playing' | 'fallback' | 'error';
+  state: 'idle' | 'fetching' | 'playing' | 'paused' | 'fallback' | 'error';
   message: string;
   updatedAt: number;
+  profile?: VoiceProfileId;
 }
 
 export interface VoiceSettings {
@@ -576,11 +595,18 @@ export interface VoiceSettings {
   micHardDisabled?: boolean;
   language: 'en-IN' | 'en-US' | 'hi-IN';
   speechRate: number;
+  pitch?: number;
+  volume?: number;
+  profile?: VoiceProfileId;
+  preferOffline?: boolean;
+  providerPriority?: TtsProviderId[];
   sttProvider?: SttProviderId;
   ttsProvider?: TtsProviderId;
   elevenLabsVoiceId?: string;
   geminiTtsVoice?: GeminiTtsVoiceName;
   geminiTtsModel?: string;
+  openAiTtsVoice?: string;
+  androidVoiceName?: string;
   openSourceTtsPreset?: OpenSourceTtsPresetId;
   ttsFallbackToDevice?: boolean;
 }
@@ -588,14 +614,14 @@ export interface VoiceSettings {
 export interface Needle3Settings {
   baseUrl: string;
   enabled: boolean;
-  mode?: 'in-app';
+  mode?: 'in-app' | 'bridge';
 }
 
 export interface ArtemisSettings {
   baseUrl: string;
   token: string;
   enabled: boolean;
-  mode?: 'in-app';
+  mode?: 'in-app' | 'bridge';
   autoApproveSafeActions?: boolean;
 }
 
@@ -610,6 +636,8 @@ export interface AppSettings {
   theme: 'cosmic' | 'midnight';
   reducedMotion: boolean;
   memoryEnabled: boolean;
+  allowAgentMemoryAccess?: boolean;
+  runtimeMode?: AiRuntimeMode;
   notificationsEnabled: boolean;
   showRightActivityPanel: boolean;
   providers: ProviderSettings;
@@ -617,6 +645,62 @@ export interface AppSettings {
   needle3: Needle3Settings;
   artemis: ArtemisSettings;
   voice: VoiceSettings;
+}
+
+export type ServiceConnectionState = 'connected' | 'disconnected' | 'error' | 'in-app';
+
+export interface LocalServiceStatusCard {
+  id: 'ollama' | 'needle3' | 'artemis' | 'hermes';
+  name: string;
+  status: ServiceConnectionState;
+  connected: boolean;
+  endpoint: string;
+  activeModel?: string;
+  models?: string[];
+  capabilities: string[];
+  latencyMs: number;
+  message: string;
+  checkedAt: number;
+  inAppFallbackReady?: boolean;
+}
+
+export interface LocalRuntimeHealthSnapshot {
+  checkedAt: number;
+  ollama: LocalServiceStatusCard;
+  needle3: LocalServiceStatusCard;
+  artemis: LocalServiceStatusCard;
+  hermes: LocalServiceStatusCard;
+}
+
+export type AllowlistedToolName =
+  | 'open_approved_app'
+  | 'study_list_pending_chapters'
+  | 'study_create_day_plan'
+  | 'study_create_task'
+  | 'study_start_focus_timer'
+  | 'study_summarize_progress'
+  | 'notes_search_local'
+  | 'system_read_status'
+  | 'artemis_workflow';
+
+export interface KyrosToolCall {
+  id: string;
+  tool: AllowlistedToolName;
+  args: Record<string, unknown>;
+  requestedBy: 'user' | 'needle3' | 'ollama' | 'artemis' | 'cloud';
+  idempotencyKey?: string;
+}
+
+export interface KyrosToolExecutionRecord {
+  id: string;
+  tool: AllowlistedToolName;
+  argsSummary: string;
+  riskLevel: RiskLevel;
+  requestedBy: KyrosToolCall['requestedBy'];
+  status: 'executed' | 'awaiting_approval' | 'blocked' | 'deduplicated' | 'failed';
+  summary: string;
+  timestamp: number;
+  durationMs: number;
 }
 
 export interface SystemMetricsSnapshot {

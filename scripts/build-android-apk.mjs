@@ -189,6 +189,7 @@ function copyNativeAccessibilityFiles() {
       'KyrosAccessibilityService.java',
       'KyrosAccessibilityPlugin.java',
       'KyrosUsageStatsPlugin.java',
+      'KyrosNativeTtsPlugin.java',
     ]) {
       const src = path.join(nativeJavaSrc, file);
       if (fs.existsSync(src)) {
@@ -214,21 +215,33 @@ function copyNativeAccessibilityFiles() {
     public void onCreate(android.os.Bundle savedInstanceState) {
         registerPlugin(KyrosAccessibilityPlugin.class);
         registerPlugin(KyrosUsageStatsPlugin.class);
+        registerPlugin(KyrosNativeTtsPlugin.class);
         super.onCreate(savedInstanceState);
     }
 }`,
       );
       fs.writeFileSync(mainActivityPath, java, 'utf8');
-    } else if (!java.includes('KyrosUsageStatsPlugin')) {
-      java = java.replace(
-        'registerPlugin(KyrosAccessibilityPlugin.class);',
-        'registerPlugin(KyrosAccessibilityPlugin.class);\n        registerPlugin(KyrosUsageStatsPlugin.class);',
-      );
-      fs.writeFileSync(mainActivityPath, java, 'utf8');
+    } else {
+      let updated = java;
+      if (!updated.includes('KyrosUsageStatsPlugin')) {
+        updated = updated.replace(
+          'registerPlugin(KyrosAccessibilityPlugin.class);',
+          'registerPlugin(KyrosAccessibilityPlugin.class);\n        registerPlugin(KyrosUsageStatsPlugin.class);',
+        );
+      }
+      if (!updated.includes('KyrosNativeTtsPlugin')) {
+        updated = updated.replace(
+          'registerPlugin(KyrosAccessibilityPlugin.class);',
+          'registerPlugin(KyrosAccessibilityPlugin.class);\n        registerPlugin(KyrosNativeTtsPlugin.class);',
+        );
+      }
+      if (updated !== java) {
+        fs.writeFileSync(mainActivityPath, updated, 'utf8');
+      }
     }
   }
 
-  console.log('Synced native Android Accessibility & UsageStats Capacitor plugins into android/ project.');
+  console.log('Synced native Android Accessibility, UsageStats & NativeTTS Capacitor plugins into android/ project.');
 }
 
 function patchAndroidThemeColors() {

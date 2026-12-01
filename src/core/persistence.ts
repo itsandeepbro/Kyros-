@@ -241,6 +241,8 @@ export function createInitialSeedState(now: Date = new Date()): PersistedAppStat
     theme: 'cosmic',
     reducedMotion: false,
     memoryEnabled: true,
+    allowAgentMemoryAccess: true,
+    runtimeMode: 'hybrid',
     notificationsEnabled: false,
     showRightActivityPanel: false,
     providers: {
@@ -277,11 +279,18 @@ export function createInitialSeedState(now: Date = new Date()): PersistedAppStat
       micHardDisabled: false,
       language: 'en-IN',
       speechRate: 1.0,
+      pitch: 1.0,
+      volume: 1.0,
+      profile: 'jarvis',
+      preferOffline: false,
+      providerPriority: ['elevenlabs', 'gemini', 'openai_tts', 'android_native', 'opensource', 'device'],
       sttProvider: 'browser',
       ttsProvider: 'elevenlabs',
       elevenLabsVoiceId: 'JBFqnCBsd6RMkjVDRZzb',
       geminiTtsVoice: 'Kore',
       geminiTtsModel: 'gemini-3.8-flash-lite-tts',
+      openAiTtsVoice: 'echo',
+      androidVoiceName: '',
       openSourceTtsPreset: 'kyros-clear',
       ttsFallbackToDevice: true,
     },
@@ -437,6 +446,16 @@ export function migrateState(raw: unknown): PersistedAppState {
       ? {
           ...seed.settings,
           ...obj.settings,
+          runtimeMode:
+            obj.settings.runtimeMode === 'fully_offline' ||
+            obj.settings.runtimeMode === 'hybrid' ||
+            obj.settings.runtimeMode === 'cloud_preferred'
+              ? obj.settings.runtimeMode
+              : 'hybrid',
+          allowAgentMemoryAccess:
+            obj.settings.allowAgentMemoryAccess !== undefined
+              ? Boolean(obj.settings.allowAgentMemoryAccess)
+              : true,
           providers: {
             ...seed.settings.providers,
             ...(obj.settings.providers || {}),
@@ -451,20 +470,14 @@ export function migrateState(raw: unknown): PersistedAppState {
           needle3: {
             ...seed.settings.needle3,
             ...(obj.settings.needle3 || {}),
-            baseUrl:
-              obj.settings.needle3?.baseUrl === 'http://127.0.0.1:8081'
-                ? ''
-                : obj.settings.needle3?.baseUrl || '',
-            mode: 'in-app',
+            baseUrl: obj.settings.needle3?.baseUrl || '',
+            mode: obj.settings.needle3?.mode === 'bridge' ? 'bridge' : 'in-app',
           },
           artemis: {
             ...seed.settings.artemis,
             ...(obj.settings.artemis || {}),
-            baseUrl:
-              obj.settings.artemis?.baseUrl === 'http://127.0.0.1:8788'
-                ? ''
-                : obj.settings.artemis?.baseUrl || '',
-            mode: 'in-app',
+            baseUrl: obj.settings.artemis?.baseUrl || '',
+            mode: obj.settings.artemis?.mode === 'bridge' ? 'bridge' : 'in-app',
             autoApproveSafeActions:
               obj.settings.artemis?.autoApproveSafeActions !== undefined
                 ? Boolean(obj.settings.artemis.autoApproveSafeActions)
@@ -474,6 +487,15 @@ export function migrateState(raw: unknown): PersistedAppState {
             ...seed.settings.voice,
             ...(obj.settings.voice || {}),
             sttProvider: 'browser',
+            profile: obj.settings.voice?.profile || 'jarvis',
+            pitch: typeof obj.settings.voice?.pitch === 'number' ? obj.settings.voice.pitch : 1.0,
+            volume: typeof obj.settings.voice?.volume === 'number' ? obj.settings.voice.volume : 1.0,
+            preferOffline: Boolean(obj.settings.voice?.preferOffline),
+            providerPriority:
+              Array.isArray(obj.settings.voice?.providerPriority) &&
+              obj.settings.voice.providerPriority.length > 0
+                ? obj.settings.voice.providerPriority
+                : seed.settings.voice.providerPriority,
             openSourceTtsPreset: obj.settings.voice?.openSourceTtsPreset || 'kyros-clear',
           },
         }
