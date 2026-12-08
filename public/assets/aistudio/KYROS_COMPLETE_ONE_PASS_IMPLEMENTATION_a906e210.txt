@@ -1,0 +1,1066 @@
+KYROS — COMPLETE STUDY TRANSFORMATION
+MASTER IMPLEMENTATION SPECIFICATION + ONE-PASS EXECUTION PROMPT
+Version: 1.0
+Date: 01 December 2026
+
+============================================================
+IMPORTANT: HOW TO USE THIS FILE
+============================================================
+
+Upload this plain .txt file to the project environment if TXT upload is supported.
+If file upload is unavailable, copy the entire contents and paste them into the coding agent.
+
+The instruction is to implement the complete transformation in one continuous execution, without asking for approval between ordinary implementation phases. First inspect the project, then make a safe implementation plan internally, then execute the work, test it, fix problems, and produce a final report.
+
+Do not claim that work has been completed unless the files were actually changed and checks were actually run. If the environment, available credits, context window, permissions, or time limit prevents completion, stop safely and produce a precise handover showing completed work, remaining work, changed files, and the exact next action.
+
+This specification does not authorize destructive data loss, secret disclosure, unsafe permission bypasses, or fabricated functionality.
+
+============================================================
+PART 1 — MASTER EXECUTION INSTRUCTION
+============================================================
+
+You are working on the user's existing KYROS project.
+
+Your mission is to transform the existing application into a polished, reliable, JARVIS-inspired personal AI study assistant with a complete Study Intelligence system and Digital Habits & Focus Intelligence.
+
+The user wants the transformation completed in ONE CONTINUOUS IMPLEMENTATION RUN. Do not merely produce an audit, roadmap, mockup, or disconnected prototype. Inspect the codebase and then implement as much of this specification as the existing project and environment safely support.
+
+Do not ask the user for approval between normal phases. Make sensible engineering decisions independently. Preserve existing working functionality and architecture. If you face a truly destructive or irreversible operation, do not perform it; choose a safe alternative and document the limitation.
+
+Work in this order internally:
+1. Inspect the existing repository and identify the framework, entry points, routes, state management, persistence, AI gateway, provider adapters, orchestrator, memory, device integrations and existing UI.
+2. Map the current implementation against this specification.
+3. Create a safe internal implementation plan.
+4. Implement the full transformation in the existing architecture.
+5. Run available tests, type checks, linting and builds.
+6. Fix errors introduced by your changes.
+7. Verify mobile responsiveness and existing feature regression where possible.
+8. Produce a detailed final handover.
+
+Do not replace the whole application just to make implementation easier. Do not create a second chatbot, second AI gateway, duplicate provider system, duplicate memory system, or separate academic database if suitable infrastructure already exists.
+
+If a requirement cannot be implemented in the current environment, implement the parts that are possible, make the unsupported state visible, and explain the exact remaining native/platform requirement. Never use fake data or fake success states to make the UI look complete.
+
+============================================================
+PART 2 — USER AND ACADEMIC CONTEXT
+============================================================
+
+The current academic profile supplied by the user is:
+
+- Board: CBSE
+- Class: 10
+- Pre-board date: 14 December 2026
+- School timing: Morning
+- Academic target: 95%
+
+These values should be prefilled only where appropriate and remain editable and confirmable by the user inside KYROS.
+
+Do not assume:
+- The user's exact school hours.
+- The user's available daily study hours.
+- The user's subject-wise completion.
+- Their marks, test scores or mastery.
+- Their actual study hours.
+- Their app usage statistics.
+- Their current readiness percentage.
+
+Ask for missing academic information inside the product when it is genuinely needed. Do not block the entire app because optional profile fields are missing.
+
+The product should help the student make progress without shaming, insulting, frightening, or guilt-tripping them. Honest feedback is required; harsh or humiliating language is not.
+
+============================================================
+PART 3 — PRODUCT VISION
+============================================================
+
+KYROS should feel like a modern, intelligent personal command center inspired by the clarity and polish of a JARVIS-style interface.
+
+The product should combine:
+- A familiar, fast AI chat experience.
+- A structured academic command center.
+- A reliable study planner and session tracker.
+- Syllabus and revision management.
+- Test and performance analysis.
+- A daily and weekly study report.
+- Digital habits and focus insights based on legitimate device usage data.
+- A compact animated/interactive orb that reflects actual assistant runtime states.
+
+The product must remain practical on an Android phone. Prioritize speed, readability, battery efficiency, touch-friendly controls, responsive layout and low visual clutter.
+
+The experience should feel premium, not overloaded with decorative neon effects.
+
+============================================================
+PART 4 — APPROVED NAVIGATION AND UI DECISIONS
+============================================================
+
+The bottom navigation must contain EXACTLY these four destinations:
+
+1. HOME
+2. CHAT
+3. STUDY
+4. MORE
+
+Do not add Activity Log or Files as bottom navigation destinations.
+
+HOME:
+- Preserve the existing Home screen and its currently working features.
+- Do not redesign or remove the Home interface without a compelling technical requirement.
+- Keep existing Home widgets and functionality intact.
+- If a small integration is required to show study status, make it additive and visually consistent. Do not replace the Home screen.
+
+CHAT:
+- Redesign the Chat experience substantially.
+- Use a compact assistant orb in the header, not a huge orb beside every message.
+- Provide a polished conversation layout.
+- Keep the composer anchored at the bottom and make it keyboard-aware.
+- Support text input and sending.
+- Support voice, image attachment and other media only where the existing project actually supports them.
+- Include clear loading, streaming, stopped, failed and retry states.
+- Do not display fake capabilities or dead controls.
+
+STUDY:
+- This is the main academic workspace.
+- It should expose the Study Intelligence modules described later in this document.
+- Present the most important daily actions first.
+- Keep the information hierarchy clear and mobile-friendly.
+
+MORE:
+Organize settings and secondary features into clear groups.
+
+ACADEMIC:
+- Subjects & Syllabus
+- Revision Center
+- Tests & Results
+- Exam Planner
+
+PRODUCTIVITY:
+- AI Automations
+- Reminders
+- Daily Briefing
+
+PREFERENCES:
+- Profile & Goals
+- Appearance
+- Privacy & Permissions
+- Settings
+
+Only display destinations that are actually implemented. If a feature is not ready, do not present it as fully functional. Prefer a clear disabled/coming-soon state only when appropriate.
+
+REMOVE FROM USER-FACING NAVIGATION:
+- Activity Log screen and its navigation entry.
+- Files Workspace screen and its navigation entry.
+
+Before deleting components, routes, data models or shared services, inspect dependencies. Remove obsolete UI safely, but preserve any shared storage, attachment infrastructure, academic history, task history, study sessions, quiz history and other data used elsewhere.
+
+============================================================
+PART 5 — VISUAL DESIGN SYSTEM
+============================================================
+
+Design direction:
+MIDNIGHT GLASS + ELECTRIC CYAN
+A restrained JARVIS-inspired interface combined with modern productivity-app usability.
+
+Color tokens:
+- Main background: #07111F
+- Main surface: #0D1B2D
+- Elevated surface: #12243A
+- Primary accent: #20C8F5
+- Secondary accent: #987BFF
+- Primary text: #F3F7FC
+- Secondary text: #91A3B8
+
+Design guidance:
+- Use approximately 16–20px corner radii for major cards.
+- Use subtle borders and restrained glass effects.
+- Use subtle glow only for important active states.
+- Avoid excessive neon outlines, strong blur everywhere, and decorative animations that reduce readability.
+- Maintain consistent spacing, typography, iconography and component states.
+- Use accessible contrast and readable text sizes.
+- Make controls comfortable to tap on a phone.
+- Support small screens and Android keyboard resizing.
+- Avoid horizontal overflow.
+- Respect reduced-motion preferences where supported.
+- Keep animations lightweight and battery-conscious.
+
+Create reusable design tokens and components rather than styling every screen independently.
+
+============================================================
+PART 6 — CHAT EXPERIENCE
+============================================================
+
+Header:
+- KYROS identity.
+- Compact orb.
+- Actual active provider/model indicator.
+- Search conversations.
+- Conversation history.
+- New chat.
+- Options menu.
+
+Conversation management:
+- Search history.
+- Open and continue a previous conversation.
+- Rename conversations.
+- Delete conversations with an appropriate confirmation.
+- Preserve history according to the existing persistence architecture.
+
+Messages:
+- User messages aligned to the right.
+- Assistant messages aligned to the left.
+- Clear visual distinction between roles.
+- Render Markdown correctly.
+- Render supported LaTeX/math correctly.
+- Render code blocks with readable formatting and copy support.
+- Render images and tool results using appropriate cards.
+- Avoid showing raw API JSON to ordinary users.
+
+Assistant message actions where supported:
+- Copy
+- Speak
+- Regenerate
+- Helpful
+- Not helpful
+
+Composer:
+- Fixed/anchored at the bottom where practical.
+- Keyboard-aware.
+- Text input.
+- Send.
+- Stop generation while streaming.
+- Retry after failure.
+- Voice input only if implemented and permission is available.
+- Image attachment only if supported by the current architecture.
+- Clear attachment preview and removal.
+
+Streaming and states:
+- Show actual streaming progress.
+- Allow stopping a generation.
+- Do not append duplicate messages after retry.
+- Preserve the user's scroll position sensibly.
+- Show clear loading and error states.
+- Handle empty responses.
+
+Tool and action cards:
+- Show the action requested.
+- Show actual execution status.
+- Show success only after the underlying tool confirms success.
+- Show failure and a useful reason when execution fails.
+- Never claim that a device action happened if it did not.
+
+Provider and error handling:
+- Provider/model indicator must reflect the real runtime selection.
+- Do not display “all systems online” unless the system has actually checked all relevant services.
+- Normalize common errors into friendly messages/cards:
+  - HTTP 429 / rate limit
+  - HTTP 500
+  - HTTP 503 / provider unavailable
+  - Timeout
+  - Invalid or missing API key
+  - Malformed response
+  - Empty response
+  - Network unavailable
+- Do not expose secrets, API keys, internal stack traces or raw provider payloads in normal UI.
+- Keep detailed diagnostics available only in appropriate developer logs.
+
+Language and personality:
+- Reply naturally in Hindi, Hinglish or English based on the user's message.
+- Avoid repetitive “Sir” and robotic filler.
+- Keep answers useful, clear and appropriately concise.
+- Ask a short clarification when voice transcription or a command is genuinely ambiguous.
+- Use study context only when relevant.
+- Do not invent remembered facts.
+- If the user asks to save something, report success only after persistence succeeds.
+
+============================================================
+PART 7 — STUDY INTELLIGENCE SYSTEM
+============================================================
+
+Implement one central Study Manager/Study Intelligence service that owns academic logic and exposes it to the UI and the existing AI orchestration layer.
+
+Do not duplicate study logic across multiple screens.
+
+The system should contain the following modules.
+
+7.1 ACADEMIC PROFILE
+
+Store and allow editing of:
+- Board
+- Class/grade
+- Academic year
+- Subjects
+- Syllabus version
+- Exam dates
+- Target goals
+- School schedule
+- Available study windows
+- Preferred study duration
+- Optional breaks and personal scheduling constraints
+
+Prefill only the confirmed details supplied in this specification. Ask the user to confirm or edit them.
+
+7.2 SUBJECTS AND SYLLABUS MANAGER
+
+Allow the user to:
+- Add/edit subjects.
+- View chapters and topics.
+- Add custom topics if required.
+- Track each chapter/topic with a clear status.
+
+Suggested states:
+- Not Started
+- In Progress
+- Completed
+- Needs Revision
+- Test Pending
+
+Keep completion separate from mastery. Marking a chapter completed must not automatically mean the student has mastered it.
+
+Each topic may store:
+- Subject
+- Chapter
+- Topic
+- Status
+- Date started
+- Date completed, if applicable
+- Last revised date
+- Next revision date
+- Confidence/mastery estimate, only if supplied or derived from a transparent method
+- Linked tests and mistakes
+- Notes
+
+Support syllabus progress summaries by subject and overall.
+
+Do not fabricate syllabus chapters or claim that a syllabus is current unless the source/version is known. Allow the user to import or enter the syllabus.
+
+7.3 ADAPTIVE STUDY PLANNER
+
+Generate a realistic plan based on:
+- Confirmed exam dates.
+- School schedule.
+- User's available study windows.
+- Pending syllabus.
+- Revision backlog.
+- Weak topics supported by test/session evidence.
+- Planned tests.
+- Actual study history.
+- User-defined priorities.
+
+Planner requirements:
+- Avoid impossible daily workloads.
+- Include breaks and realistic session lengths.
+- Balance learning, practice, revision and tests.
+- Prioritize upcoming exams without ignoring long-term learning.
+- Reschedule missed tasks realistically.
+- Do not silently mark missed tasks as complete.
+- Allow manual editing and rescheduling.
+- Explain why a task is recommended.
+- Avoid scheduling outside user-confirmed availability.
+- Distinguish planned time from actual focused time.
+
+A missed plan should trigger a constructive recovery suggestion, not a guilt message.
+
+7.4 STUDY SESSION TIMER
+
+Provide:
+- Start
+- Pause
+- Resume
+- Finish
+- Cancel, where appropriate
+
+Each session can be linked to:
+- Subject
+- Chapter
+- Topic
+- Session type: learning, practice, revision, test or other
+- Planned duration
+- Actual duration
+- Optional notes
+
+Requirements:
+- Persist active session state safely.
+- Handle app backgrounding and reopening.
+- Avoid counting paused time as focused time.
+- Avoid double-counting sessions.
+- Clearly distinguish an active timer from a completed session.
+- Store start/end timestamps.
+- Show the user's session history in the Study area, not as a resurrected Activity Log screen.
+
+7.5 DAILY PERFORMANCE MONITOR
+
+This is a new academic analytics feature. It is NOT the old Activity Log.
+
+Show only data that the app has actually recorded:
+- Verified focused study time.
+- Study time by subject.
+- Learning/practice/revision/test time.
+- Planned tasks vs completed tasks.
+- Missed or rescheduled tasks.
+- Completed study sessions.
+- Daily, weekly and monthly trends.
+- Accumulated study hours.
+- Revision progress.
+- Test practice trends.
+
+Clearly label:
+- Planned duration
+- Actual recorded duration
+- Estimated values, if any
+- Missing data
+
+Do not invent hours or fill missing data with misleading zeros.
+
+The dashboard should help the student understand progress and choose the next useful action.
+
+7.6 REVISION ENGINE
+
+Create a revision queue based on:
+- Last revision date.
+- Next revision date.
+- Topic status.
+- Test results.
+- Recorded mistakes.
+- User confidence where available.
+
+Show:
+- Due today
+- Upcoming
+- Overdue
+- Recently revised
+
+Allow:
+- Mark revised.
+- Record a short revision note.
+- Schedule next revision.
+- Start a revision session.
+- Link revision to a test or quiz.
+
+Use a simple explainable scheduling approach initially. Do not claim advanced learning science or mastery prediction unless implemented and validated.
+
+7.7 TESTS AND PERFORMANCE
+
+Support:
+- Creating or taking quizzes where existing functionality permits.
+- Recording offline test results manually.
+- Subject and chapter mapping.
+- Score and maximum marks.
+- Date.
+- Attempt history.
+- Mistakes and weak topics.
+- Optional notes.
+
+Analyze:
+- Repeated mistakes.
+- Topics needing more practice.
+- Changes across attempts.
+- Subject-wise trends.
+
+Do not infer a student's ability from one score. Explain that results are evidence from particular attempts, not a permanent label.
+
+7.8 EXAM PLANNER
+
+Show:
+- Upcoming exam dates.
+- Countdown based on actual date.
+- Pending syllabus.
+- Revision backlog.
+- Planned practice/tests.
+- Recent test performance.
+- Suggested next actions.
+
+Readiness:
+- Do not display a fabricated readiness score.
+- If a score is implemented, document the formula and show the input data.
+- Mark it unavailable when inputs are insufficient.
+- Do not equate syllabus completion with exam readiness.
+
+7.9 STUDY INTELLIGENCE SUMMARY
+
+Provide one central summary that can be used by:
+- Study dashboard
+- Daily briefing
+- Chat assistant
+- Planner
+- Revision engine
+
+It should combine verified academic records and return:
+- Current priorities.
+- Pending work.
+- Upcoming deadlines.
+- Revision due.
+- Weak topics supported by evidence.
+- Recent progress.
+- Recommended next action.
+
+Use a shared data model and central service.
+
+============================================================
+PART 8 — DIGITAL HABITS & FOCUS INTELLIGENCE
+============================================================
+
+The user wants KYROS to help understand phone usage patterns and identify when app usage is interfering with planned study time.
+
+This feature must be based on legitimate Android capabilities and explicit user permission.
+
+8.1 ANDROID DATA SOURCE
+
+For Android, investigate use of:
+- UsageStatsManager
+- Usage Access permission granted by the user through Android settings
+- Native Android bridge or companion service if the current application is a web app
+
+Important:
+A normal web page or Flask web UI cannot directly read Android-wide app usage statistics. If KYROS currently runs as a web application, implement the native Android bridge/companion integration only if the existing project can support it. Otherwise implement the UI, data contract and clearly marked integration boundary, and document the required Android work.
+
+Do not bypass Android permission controls.
+Do not pretend permission is granted.
+Do not fake usage statistics.
+Do not claim a native integration exists unless the code is actually present and tested.
+
+8.2 DATA THAT MAY BE AVAILABLE
+
+Where Android and user permission allow, collect aggregated information such as:
+- App usage duration.
+- App usage by day.
+- App usage during planned study windows.
+- App categories where available.
+- Usage trends over time.
+- App launch/session events only if the platform provides them reliably.
+
+Potential categories:
+- Video
+- Social
+- Browser
+- Games
+- Study/education
+- Productivity
+- Other
+
+Category mapping should be transparent and editable where practical. Do not assume every app in a category is always distracting.
+
+8.3 ANALYSIS AND REPORTING
+
+Compare aggregated app usage with the user's planned study windows.
+
+Reports may include:
+- Total measured app usage for the selected date range.
+- Usage by app/category.
+- Usage during scheduled study windows.
+- Differences from the previous day/week.
+- Possible conflicts with planned study sessions.
+- A practical suggestion for the next day.
+
+Clearly distinguish:
+- Measured facts
+- Estimates
+- Inferences
+- Unknown information
+
+Do not label all phone usage as wasted time. A phone may be used for schoolwork, communication, accessibility or other legitimate reasons.
+
+Important limitation:
+App usage duration alone cannot reveal whether a specific YouTube video was educational or entertainment, whether an Instagram session involved Reels or useful content, or what the user viewed inside an app. Do not claim content-level classification unless a legitimate supported source provides that data and the user has explicitly enabled it.
+
+8.4 PRIVACY
+
+- Do not read private messages, DMs, passwords or private content.
+- Prefer local aggregation on the device.
+- Send only the minimum necessary summary to an AI provider.
+- Provide a clear setting controlling whether usage summaries may be shared with the AI.
+- Explain what is collected and why.
+- Provide permission status and last-sync time.
+- Provide an opt-out/disable control.
+- Do not collect data when permission is absent.
+- Do not upload raw event streams unnecessarily.
+- Protect stored usage summaries using the existing secure storage approach where available.
+
+8.5 AI ANALYSIS FLOW
+
+Preferred flow:
+Android UsageStats source
+→ local normalized/aggregated summary
+→ Study Manager context
+→ existing AI Gateway/Orchestrator
+→ currently configured provider (Gemini or another selected provider)
+→ evidence-based report
+
+Do not create a second AI gateway.
+Do not silently send reports to every configured model.
+Do not silently switch providers.
+Respect the actual provider configuration and privacy settings.
+
+If the current project cannot implement the Android bridge, show:
+- Feature setup/integration required.
+- Permission not connected.
+- No usage data available.
+
+Do not show invented usage charts.
+
+============================================================
+PART 9 — JARVIS ORB AND ASSISTANT STATES
+============================================================
+
+Use a compact orb in the Chat header and optionally in suitable Home/Study contexts.
+
+The orb may have these states:
+- Idle
+- Listening
+- Thinking
+- Speaking
+- Executing
+
+Only show a state when the underlying system is actually in that state.
+
+Visual behavior:
+- Idle: subtle slow animation or static glow.
+- Listening: clear but restrained listening indication.
+- Thinking: lightweight processing animation.
+- Speaking: audio activity indication only if audio output is active.
+- Executing: action state only while a real tool/action is running.
+
+Do not animate “online” or “speaking” when no such activity is happening.
+Keep the orb lightweight and avoid battery-draining continuous effects.
+
+============================================================
+PART 10 — DAILY BRIEFING AND REPORTS
+============================================================
+
+Create a useful Daily Briefing based on actual data.
+
+Possible sections:
+- Today's planned study tasks.
+- Completed tasks.
+- Recorded focused study time.
+- Pending syllabus items.
+- Revision due.
+- Upcoming test/exam.
+- Digital habits summary, only if permission and data exist.
+- One recommended next action.
+
+Daily/weekly report:
+- Actual recorded study time.
+- Planned vs completed sessions.
+- Subject-wise progress.
+- Revision progress.
+- Test trends.
+- Pending work.
+- Phone usage during study windows, if available.
+
+If data is missing, say:
+- Not configured
+- No sessions recorded
+- No test data yet
+- Usage permission not connected
+- Insufficient data
+
+Do not convert missing information into a fake zero or percentage.
+
+Tone:
+- Honest.
+- Supportive.
+- Specific.
+- Action-oriented.
+- Never insulting or shaming.
+
+============================================================
+PART 11 — AI INTEGRATION
+============================================================
+
+Use the existing AI Gateway, Orchestrator and provider adapters.
+
+The assistant should be able to retrieve relevant Study Intelligence context when a user asks study-related questions.
+
+Examples:
+- “What should I study now?”
+- “How much syllabus is pending?”
+- “Which topics need revision?”
+- “How many hours did I study this week?”
+- “What should I prepare before my pre-board?”
+- “Compare my planned and completed study sessions.”
+- “What is my next task?”
+
+Requirements:
+- Use actual persisted records.
+- Respect user privacy settings.
+- Include only relevant context.
+- Keep context concise.
+- Do not fabricate data.
+- If data is missing, say so and ask for the minimum needed information.
+- Do not send all academic and phone data with every chat request.
+- Do not duplicate the AI gateway.
+- Respect provider selection and fallback policy already present in the project.
+- Never claim that a provider was used if it was not.
+
+============================================================
+PART 12 — DATA MODEL AND PERSISTENCE
+============================================================
+
+Inspect existing storage before designing new schemas.
+
+Reuse suitable existing tables/collections/models.
+
+A possible logical model (adapt to the actual stack):
+
+AcademicProfile:
+- id
+- board
+- grade
+- academic_year
+- syllabus_version
+- target
+- school_schedule
+- availability
+- created_at
+- updated_at
+
+Subject:
+- id
+- profile_id
+- name
+- sort_order
+
+Topic:
+- id
+- subject_id
+- chapter
+- title
+- status
+- started_at
+- completed_at
+- last_revised_at
+- next_revision_at
+- confidence, if supported
+- notes
+
+StudySession:
+- id
+- subject_id
+- topic_id
+- session_type
+- planned_duration
+- actual_duration
+- started_at
+- ended_at
+- paused_duration
+- status
+- notes
+
+StudyTask:
+- id
+- title
+- subject_id
+- topic_id
+- scheduled_start
+- scheduled_end
+- status
+- priority
+- reason
+- created_at
+- updated_at
+
+RevisionRecord:
+- id
+- topic_id
+- revised_at
+- next_revision_at
+- notes
+
+TestAttempt:
+- id
+- subject_id
+- test_name
+- test_date
+- score
+- maximum_score
+- notes
+
+MistakeRecord:
+- id
+- test_attempt_id
+- topic_id
+- description
+- resolved_status
+
+UsageSummary:
+- id
+- date_range_start
+- date_range_end
+- app_or_category
+- duration
+- source
+- last_synced_at
+
+The above is a conceptual model, not a requirement to create duplicate tables. Adapt to the existing database and persistence conventions.
+
+Data rules:
+- Use migrations where needed.
+- Preserve existing records.
+- Avoid destructive schema changes.
+- Add indexes where appropriate.
+- Handle missing/null data.
+- Use consistent timestamps/time zones.
+- Prevent duplicate sessions and duplicate task completion.
+- Persist important state across reloads and app restarts.
+- Do not store secrets in academic records.
+- Do not create a separate academic database if existing storage can safely support this feature.
+
+============================================================
+PART 13 — ARCHITECTURE AND ENGINEERING RULES
+============================================================
+
+Before modifying code, identify:
+- Framework and build system.
+- App entry points.
+- Routes/navigation.
+- Existing Home components.
+- Chat components and message schema.
+- AI Gateway.
+- Orchestrator.
+- Provider adapters.
+- Memory.
+- Device bridge.
+- Persistence/database.
+- File/attachment handling.
+- Activity Log dependencies.
+- Files Workspace dependencies.
+- Existing study-related code.
+- Android/native integration, if any.
+
+Architecture principles:
+- Preserve existing working components.
+- One central Study Manager.
+- One shared academic data model.
+- One existing AI Gateway.
+- One existing Orchestrator.
+- Shared design tokens.
+- Reusable UI components.
+- Clear service boundaries.
+- Typed/validated data where supported.
+- Consistent error handling.
+- No fake backend responses.
+- No placeholder buttons presented as functional.
+- No duplicate routes or conflicting navigation.
+- No unnecessary dependency additions.
+- Avoid large libraries for simple UI needs.
+- Keep Android performance and memory usage in mind.
+
+If the project is web-based:
+- Implement responsive UI.
+- Use the current framework and routing.
+- Do not assume browser access to Android-wide app usage.
+- Use a native bridge only if technically supported.
+
+If the project is a native Android app:
+- Use platform-supported usage access.
+- Handle permission status and lifecycle correctly.
+- Do not bypass user consent.
+
+============================================================
+PART 14 — REMOVE ACTIVITY LOG AND FILES UI SAFELY
+============================================================
+
+Remove Activity Log from:
+- Bottom navigation.
+- Menus.
+- Routes.
+- User-facing page links.
+- Unused UI components, but only after dependency checks.
+
+Remove Files Workspace from:
+- Bottom navigation.
+- Menus.
+- Routes.
+- User-facing page links.
+- Unused UI components, but only after dependency checks.
+
+Do NOT delete:
+- Study session records.
+- Quiz/test history.
+- Academic progress.
+- Task completion history.
+- Revision records.
+- Chat attachments.
+- Image upload support.
+- Shared file/storage services used by chat or other features.
+- Shared database infrastructure.
+
+If a component has shared dependencies, refactor the navigation/UI without deleting the shared service.
+
+============================================================
+PART 15 — QUALITY ASSURANCE AND ACCEPTANCE TESTS
+============================================================
+
+Run every available relevant check:
+- Build.
+- Type check.
+- Lint.
+- Unit tests.
+- Integration tests.
+- Existing project tests.
+- Route checks where available.
+
+Fix errors introduced by the transformation.
+
+Verify the following:
+
+NAVIGATION AND UI
+[ ] Exactly four bottom tabs: Home, Chat, Study, More.
+[ ] Existing Home remains functional and visually preserved.
+[ ] Chat has the redesigned layout.
+[ ] Study destination works.
+[ ] More destination works.
+[ ] Activity Log is absent from user-facing navigation.
+[ ] Files Workspace is absent from user-facing navigation.
+[ ] No dead navigation entries.
+[ ] No horizontal overflow on small phone screens.
+[ ] Keyboard does not cover the Chat composer.
+[ ] Visual states are consistent.
+
+CHAT
+[ ] Existing AI Gateway is reused.
+[ ] Existing providers continue to work.
+[ ] History loads and can be continued.
+[ ] Search/rename/delete work if implemented.
+[ ] Streaming works where supported.
+[ ] Stop generation works.
+[ ] Retry does not duplicate messages.
+[ ] Markdown renders.
+[ ] LaTeX renders where supported.
+[ ] Code blocks are readable.
+[ ] Error states are friendly.
+[ ] Provider indicator is truthful.
+[ ] No secrets/raw provider payloads are exposed.
+[ ] Tool action success is only shown after actual success.
+
+STUDY
+[ ] Academic profile can be edited.
+[ ] Subjects can be managed.
+[ ] Syllabus statuses persist.
+[ ] Completion is separate from mastery.
+[ ] Planner uses confirmed availability and exam dates.
+[ ] Missed tasks are not silently completed.
+[ ] Timer start/pause/resume/finish works.
+[ ] Timer survives app reload appropriately.
+[ ] Paused time is not counted as focused time.
+[ ] Sessions are not double-counted.
+[ ] Revision queue is based on actual records.
+[ ] Offline test results can be entered if implemented.
+[ ] Mistakes can be mapped to topics.
+[ ] Exam planner uses actual data.
+[ ] Readiness is explainable or unavailable.
+[ ] Daily/weekly reports do not invent statistics.
+
+DIGITAL HABITS
+[ ] Android permission status is truthful.
+[ ] No data is collected without permission.
+[ ] App usage summary uses real platform data.
+[ ] Web-only limitations are clearly shown.
+[ ] No private messages or passwords are accessed.
+[ ] AI sharing can be controlled.
+[ ] App duration is not misrepresented as content classification.
+[ ] No fake usage charts or statistics.
+
+DATA AND REGRESSION
+[ ] Existing user data is preserved.
+[ ] Existing working features still function.
+[ ] Existing memory is preserved.
+[ ] Existing device integrations are preserved.
+[ ] Chat attachments remain available if previously supported.
+[ ] No destructive migration occurred.
+[ ] No duplicate AI gateway or academic database was created.
+[ ] No fake success states or mock production data remain.
+
+============================================================
+PART 16 — PERFORMANCE AND MOBILE REQUIREMENTS
+============================================================
+
+The app is used on an Android phone. Prioritize:
+- Fast initial load.
+- Lightweight animations.
+- Low unnecessary background activity.
+- Efficient list rendering.
+- Avoid repeated expensive AI calls.
+- Avoid unnecessary network requests.
+- Avoid large dependencies unless required.
+- Persist only necessary data.
+- Avoid frequent polling if event-driven updates are possible.
+- Handle app background/foreground transitions.
+- Respect Android permissions and battery behavior.
+- Keep the UI usable on a narrow screen.
+
+Do not implement continuous background monitoring that drains battery or violates platform restrictions. Use appropriate platform-supported schedules and user-visible permission controls.
+
+============================================================
+PART 17 — FINAL DELIVERABLES
+============================================================
+
+At the end of the implementation, provide:
+
+1. IMPLEMENTATION SUMMARY
+   - What was completed.
+   - What changed in the product.
+   - What remains incomplete.
+
+2. FILE-BY-FILE CHANGELOG
+   - Created files.
+   - Modified files.
+   - Deleted files.
+   - Why each significant change was needed.
+
+3. ARCHITECTURE SUMMARY
+   - How Study Manager works.
+   - How Chat accesses Study Intelligence.
+   - How the existing AI Gateway is reused.
+   - How persistence works.
+   - How Android usage integration works or why it is not yet available.
+
+4. TEST AND BUILD REPORT
+   - Exact commands run.
+   - Build result.
+   - Test result.
+   - Type-check/lint result.
+   - Any checks that could not be run and why.
+   - Do not fabricate successful results.
+
+5. KNOWN LIMITATIONS
+   - Native Android requirements.
+   - Missing permissions.
+   - Unsupported features.
+   - Platform restrictions.
+   - Remaining bugs.
+
+6. RUN INSTRUCTIONS
+   - Exact steps to run locally.
+   - Required environment variables, without exposing their values.
+   - Android permission setup if required.
+   - Build/install steps if applicable.
+
+7. HANDOVER
+   - If work cannot be completed due to execution limits, provide exact current status.
+   - List completed tasks and remaining tasks.
+   - Identify the last successfully changed file.
+   - Give the exact next prompt/command to continue.
+   - Do not restart from scratch in the next session.
+
+If the environment supports creating an updated project archive, create it only after verifying that the project builds or clearly label it as unverified if a build cannot be run. Do not claim a ZIP exists unless it has actually been generated.
+
+============================================================
+PART 18 — FINAL COMMAND
+============================================================
+
+Now inspect the existing KYROS project and execute the complete transformation described in this document in one continuous run.
+
+Do not stop after an audit.
+Do not stop after a plan.
+Do not create only static mock screens.
+Do not ask for approval between normal phases.
+Do not replace working architecture unnecessarily.
+Do not invent data or functionality.
+Do not delete user data.
+Do not claim tests/builds passed unless they actually passed.
+
+Work through the implementation, testing and repair steps for as long as the environment safely permits. If execution limits prevent finishing, create a precise handover so the next run can continue from the exact stopping point without repeating completed work.
+
+The final goal is a genuinely integrated, mobile-friendly KYROS Study Assistant — not a visual prototype.
+
+END OF SPECIFICATION
