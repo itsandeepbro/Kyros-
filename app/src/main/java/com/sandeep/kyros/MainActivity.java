@@ -22,7 +22,7 @@ import androidx.core.app.ActivityCompat;
 import androidx.core.content.ContextCompat;
 
 public class MainActivity extends AppCompatActivity {
-    private static final String KYROS_UI_URL = "http://127.0.0.1:8765/kyros_app_ui.html";
+    private static final String KYROS_UI_URL = "http://127.0.0.1:8765/";
     private static final int REQ_PERMS = 101;
     private WebView webView;
 

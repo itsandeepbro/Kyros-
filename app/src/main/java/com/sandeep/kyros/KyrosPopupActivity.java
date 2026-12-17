@@ -22,7 +22,7 @@ import android.widget.FrameLayout;
  * Replaces full-screen Chrome when Kyros wake word triggers.
  */
 public class KyrosPopupActivity extends Activity {
-    private static final String POPUP_URL = "http://127.0.0.1:8765/kyros_popup.html?wake=1";
+    private static final String POPUP_URL = "http://127.0.0.1:8765/mini";
     private WebView webView;
 
     @SuppressLint("SetJavaScriptEnabled")
