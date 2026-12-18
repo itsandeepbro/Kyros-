@@ -51,7 +51,7 @@ public class MainActivity extends AppCompatActivity {
                 if (req.isForMainFrame()) {
                     String offlineHtml = "<html><body style='background:#07111F;color:#F3F7FC;font-family:sans-serif;padding:28px;text-align:center'>"
                             + "<h2 style='color:#20C8F5'>KYROS Server Offline</h2>"
-                            + "<p style='color:#91A3B8'>Start Termux backend: <code>python3 ~/kyros_system_server.py</code></p>"
+                            + "<p style='color:#91A3B8'>Start Termux backend: <code>kyroswake</code> (or <code>bash ~/start_kyros.sh</code>)</p>"
                             + "<button onclick=\"location.href='" + KYROS_UI_URL + "'\" style='background:#20C8F5;color:#07111F;border:none;padding:12px 20px;border-radius:12px;font-weight:bold'>Retry</button>"
                             + "</body></html>";
                     view.loadDataWithBaseURL(null, offlineHtml, "text/html", "UTF-8", null);

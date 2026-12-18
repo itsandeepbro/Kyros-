@@ -4,11 +4,13 @@ import android.annotation.SuppressLint;
 import android.app.Activity;
 import android.content.Intent;
 import android.graphics.Color;
+import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.GradientDrawable;
 import android.os.Bundle;
 import android.util.DisplayMetrics;
 import android.view.Gravity;
 import android.view.ViewGroup;
+import android.view.WindowManager;
 import android.webkit.JavascriptInterface;
 import android.webkit.PermissionRequest;
 import android.webkit.WebChromeClient;
@@ -23,6 +25,7 @@ import android.widget.FrameLayout;
  */
 public class KyrosPopupActivity extends Activity {
     private static final String BASE_POPUP_URL = "http://127.0.0.1:8765/mini";
+    private FrameLayout scrim;
     private WebView webView;
     private FrameLayout card;
     private DisplayMetrics dm;
@@ -31,10 +34,13 @@ public class KyrosPopupActivity extends Activity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        if (getWindow() != null) {
+            getWindow().setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
+        }
         dm = getResources().getDisplayMetrics();
 
-        FrameLayout scrim = new FrameLayout(this);
-        scrim.setBackgroundColor(Color.argb(115, 7, 17, 31));
+        scrim = new FrameLayout(this);
+        scrim.setBackgroundColor(Color.argb(65, 7, 17, 31));
         scrim.setOnClickListener(v -> finish());
 
         card = new FrameLayout(this);
@@ -83,20 +89,31 @@ public class KyrosPopupActivity extends Activity {
     private void applyCardSize(String mode) {
         if (card == null || dm == null) return;
         float wFrac = 0.92f;
-        float hFrac = 0.58f;
+        int heightPx = (int) (dm.heightPixels * 0.54f);
+        boolean isSmall = "small".equalsIgnoreCase(mode);
         if ("big".equalsIgnoreCase(mode)) {
             wFrac = 0.95f;
-            hFrac = 0.86f;
-        } else if ("small".equalsIgnoreCase(mode)) {
-            wFrac = 0.86f;
-            hFrac = 0.16f;
+            heightPx = (int) (dm.heightPixels * 0.86f);
+        } else if (isSmall) {
+            wFrac = 0.78f;
+            heightPx = (int) (74 * dm.density);
+        }
+        if (scrim != null) {
+            scrim.setBackgroundColor(isSmall ? Color.TRANSPARENT : Color.argb(65, 7, 17, 31));
+        }
+        if (getWindow() != null) {
+            if (isSmall) {
+                getWindow().addFlags(WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL);
+            } else {
+                getWindow().clearFlags(WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL);
+            }
         }
         FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
                 (int) (dm.widthPixels * wFrac),
-                (int) (dm.heightPixels * hFrac)
+                heightPx
         );
         lp.gravity = Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL;
-        lp.bottomMargin = (int) (24 * dm.density);
+        lp.bottomMargin = (int) (20 * dm.density);
         card.setLayoutParams(lp);
     }
 
