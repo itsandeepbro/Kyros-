@@ -18,39 +18,36 @@ import android.webkit.WebViewClient;
 import android.widget.FrameLayout;
 
 /**
- * Compact translucent floating pop-up card over active apps.
- * Replaces full-screen Chrome when Kyros wake word triggers.
+ * Compact / Big / Small Hands-Free floating Midnight Glass card over active apps.
+ * Supports HTML & 3D Mode at http://127.0.0.1:8765/mini.
  */
 public class KyrosPopupActivity extends Activity {
-    private static final String POPUP_URL = "http://127.0.0.1:8765/mini";
+    private static final String BASE_POPUP_URL = "http://127.0.0.1:8765/mini";
     private WebView webView;
+    private FrameLayout card;
+    private DisplayMetrics dm;
 
     @SuppressLint("SetJavaScriptEnabled")
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
-
-        DisplayMetrics dm = getResources().getDisplayMetrics();
-        int cardWidth = (int) (dm.widthPixels * 0.92f);
-        int cardHeight = (int) (dm.heightPixels * 0.56f);
+        dm = getResources().getDisplayMetrics();
 
         FrameLayout scrim = new FrameLayout(this);
-        scrim.setBackgroundColor(Color.argb(115, 3, 8, 18));
+        scrim.setBackgroundColor(Color.argb(115, 7, 17, 31));
         scrim.setOnClickListener(v -> finish());
 
-        FrameLayout card = new FrameLayout(this);
+        card = new FrameLayout(this);
         GradientDrawable bg = new GradientDrawable();
         bg.setColor(Color.parseColor("#0D1B2D"));
         bg.setCornerRadius(42f);
         bg.setStroke(3, Color.parseColor("#20C8F5"));
         card.setBackground(bg);
         card.setClipToOutline(true);
+        card.setOnClickListener(v -> { /* keep inside card touchable */ });
 
-        FrameLayout.LayoutParams cardLp = new FrameLayout.LayoutParams(cardWidth, cardHeight);
-        cardLp.gravity = Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL;
-        cardLp.bottomMargin = (int) (28 * dm.density);
-        card.setLayoutParams(cardLp);
-        card.setOnClickListener(v -> { /* consume click inside card */ });
+        String mode = getIntent() != null ? getIntent().getStringExtra("mode") : "card";
+        applyCardSize(mode != null ? mode : "card");
 
         webView = new WebView(this);
         WebSettings ws = webView.getSettings();
@@ -66,7 +63,7 @@ public class KyrosPopupActivity extends Activity {
             }
         });
         webView.setWebViewClient(new WebViewClient());
-        webView.loadUrl(POPUP_URL);
+        webView.loadUrl(buildUrl(mode));
 
         card.addView(webView, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
@@ -76,11 +73,40 @@ public class KyrosPopupActivity extends Activity {
         setContentView(scrim);
     }
 
+    private String buildUrl(String mode) {
+        if ("big".equalsIgnoreCase(mode)) {
+            return BASE_POPUP_URL + "?big=1&wake=1";
+        }
+        return BASE_POPUP_URL + "?wake=1";
+    }
+
+    private void applyCardSize(String mode) {
+        if (card == null || dm == null) return;
+        float wFrac = 0.92f;
+        float hFrac = 0.58f;
+        if ("big".equalsIgnoreCase(mode)) {
+            wFrac = 0.95f;
+            hFrac = 0.86f;
+        } else if ("small".equalsIgnoreCase(mode)) {
+            wFrac = 0.86f;
+            hFrac = 0.16f;
+        }
+        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
+                (int) (dm.widthPixels * wFrac),
+                (int) (dm.heightPixels * hFrac)
+        );
+        lp.gravity = Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL;
+        lp.bottomMargin = (int) (24 * dm.density);
+        card.setLayoutParams(lp);
+    }
+
     @Override
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
+        String mode = intent != null ? intent.getStringExtra("mode") : "card";
+        applyCardSize(mode != null ? mode : "card");
         if (webView != null) {
-            webView.loadUrl(POPUP_URL);
+            webView.loadUrl(buildUrl(mode));
         }
     }
 
@@ -88,6 +114,11 @@ public class KyrosPopupActivity extends Activity {
         @JavascriptInterface
         public void closePopup() {
             runOnUiThread(() -> finish());
+        }
+
+        @JavascriptInterface
+        public void setPopupMode(String mode) {
+            runOnUiThread(() -> applyCardSize(mode));
         }
     }
 }

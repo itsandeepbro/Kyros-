@@ -1,10 +1,13 @@
 package com.sandeep.kyros;
 
 import android.accessibilityservice.AccessibilityService;
+import android.accessibilityservice.GestureDescription;
+import android.graphics.Path;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.util.DisplayMetrics;
 import android.view.accessibility.AccessibilityEvent;
 import android.view.accessibility.AccessibilityNodeInfo;
 
@@ -22,7 +25,8 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 /**
- * Autonomous AccessibilityService dispatcher polling http://127.0.0.1:8765/api/accessibility/pending.
+ * Autonomous AccessibilityService macro dispatcher polling
+ * http://127.0.0.1:8765/api/accessibility/pending.
  */
 public class KyrosAccessibilityService extends AccessibilityService {
     private static final String BASE_URL = "http://127.0.0.1:8765";
@@ -87,6 +91,19 @@ public class KyrosAccessibilityService extends AccessibilityService {
         });
     }
 
+    private boolean performSwipe(boolean down) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) return false;
+        DisplayMetrics dm = getResources().getDisplayMetrics();
+        float x = dm.widthPixels * 0.5f;
+        float y1 = dm.heightPixels * (down ? 0.72f : 0.28f);
+        float y2 = dm.heightPixels * (down ? 0.28f : 0.72f);
+        Path p = new Path();
+        p.moveTo(x, y1);
+        p.lineTo(x, y2);
+        GestureDescription.StrokeDescription stroke = new GestureDescription.StrokeDescription(p, 0, 260);
+        return dispatchGesture(new GestureDescription.Builder().addStroke(stroke).build(), null, null);
+    }
+
     private void dispatchAction(JSONObject act) {
         String id = act.optString("id");
         String action = act.optString("action");
@@ -103,6 +120,12 @@ public class KyrosAccessibilityService extends AccessibilityService {
                 break;
             case "recents":
                 ok = performGlobalAction(GLOBAL_ACTION_RECENTS);
+                break;
+            case "scrollDown":
+                ok = performSwipe(true);
+                break;
+            case "scrollUp":
+                ok = performSwipe(false);
                 break;
             case "screenshot":
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
