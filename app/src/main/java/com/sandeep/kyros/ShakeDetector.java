@@ -8,22 +8,30 @@ import android.hardware.SensorManager;
 import android.os.SystemClock;
 
 /**
- * Accelerometer shake detector: 2.4g magnitude threshold with a hard 2500ms cooldown.
- * Shake fires the same WAKE intent as the openWakeWord bridge and aborts running tool macros.
+ * Accelerometer shake detector tuned for Android 12+ / targetSdk 34 devices:
+ * uses SENSOR_DELAY_GAME (falling back cleanly to SENSOR_DELAY_UI) so it never
+ * fails on high-rate sensor permission guards, and triggers on either two quick
+ * shake peaks (>= 1.85g within 700ms) or a single brisk flick (>= 2.35g).
  */
 public class ShakeDetector implements SensorEventListener {
     public interface Listener {
         void onShake(float magnitudeG);
     }
 
-    public static final float THRESHOLD_G = 2.4f;
-    public static final long COOLDOWN_MS = 2500L;
+    public static final float THRESHOLD_G = 1.85f;
+    public static final float SINGLE_FLICK_G = 2.35f;
+    public static final long COOLDOWN_MS = 2200L;
+    private static final long SHAKE_WINDOW_MS = 700L;
+    private static final long MIN_PEAK_GAP_MS = 80L;
 
     private final Context context;
     private final Listener listener;
     private SensorManager sensorManager;
     private Sensor accelerometer;
     private long lastShakeElapsedMs = 0L;
+    private long windowStartElapsedMs = 0L;
+    private long lastPeakElapsedMs = 0L;
+    private int peakCount = 0;
     private boolean registered = false;
 
     public ShakeDetector(Context context, Listener listener) {
@@ -44,13 +52,24 @@ public class ShakeDetector implements SensorEventListener {
             if (accelerometer == null) {
                 return;
             }
-            // FASTEST catches short acceleration peaks that a 50 Hz game-rate
-            // listener can miss on some devices.
-            registered = sensorManager.registerListener(
-                    this, accelerometer, SensorManager.SENSOR_DELAY_FASTEST);
+            registered = registerAtRate(SensorManager.SENSOR_DELAY_GAME);
+            if (!registered) {
+                registered = registerAtRate(SensorManager.SENSOR_DELAY_UI);
+            }
             lastShakeElapsedMs = 0L;
+            windowStartElapsedMs = 0L;
+            lastPeakElapsedMs = 0L;
+            peakCount = 0;
         } catch (Exception ignored) {
             registered = false;
+        }
+    }
+
+    private boolean registerAtRate(int samplingPeriodUs) {
+        try {
+            return sensorManager.registerListener(this, accelerometer, samplingPeriodUs);
+        } catch (SecurityException | IllegalArgumentException ignored) {
+            return false;
         }
     }
 
@@ -85,9 +104,23 @@ public class ShakeDetector implements SensorEventListener {
         if (lastShakeElapsedMs != 0L && (now - lastShakeElapsedMs) < COOLDOWN_MS) {
             return;
         }
-        lastShakeElapsedMs = now;
-        if (listener != null) {
-            listener.onShake(magnitudeG);
+        if (windowStartElapsedMs == 0L || (now - windowStartElapsedMs) > SHAKE_WINDOW_MS) {
+            windowStartElapsedMs = now;
+            lastPeakElapsedMs = now;
+            peakCount = 1;
+        } else if ((now - lastPeakElapsedMs) >= MIN_PEAK_GAP_MS) {
+            lastPeakElapsedMs = now;
+            peakCount++;
+        }
+
+        if (magnitudeG >= SINGLE_FLICK_G || peakCount >= 2) {
+            lastShakeElapsedMs = now;
+            windowStartElapsedMs = 0L;
+            lastPeakElapsedMs = 0L;
+            peakCount = 0;
+            if (listener != null) {
+                listener.onShake(magnitudeG);
+            }
         }
     }
 

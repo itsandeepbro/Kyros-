@@ -155,6 +155,9 @@ public class KyrosOverlayService extends Service {
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
         ensureForeground();
+        if (shakeDetector != null && !shakeDetector.isRegistered()) {
+            shakeDetector.start();
+        }
         if (intent != null) {
             String action = intent.getAction();
             String source = intent.getStringExtra(EXTRA_SOURCE);
@@ -770,7 +773,8 @@ public class KyrosOverlayService extends Service {
         }
         toolRouter.abort("Shake detected; tool macro aborted.");
         providerRouter.cancel();
-        WakeReceiver.dispatchWake(this, WakeReceiver.SOURCE_SHAKE);
+        KyrosRuntime.setLastWakeSource(WakeReceiver.SOURCE_SHAKE);
+        showWakePopup(WakeReceiver.SOURCE_SHAKE, "mini");
     }
 
     private void onCallStateChanged(boolean inCall) {
