@@ -4,17 +4,11 @@ import android.Manifest;
 import android.annotation.SuppressLint;
 import android.content.Intent;
 import android.content.pm.PackageManager;
-import android.graphics.Color;
-import android.graphics.Typeface;
-import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.provider.Settings;
 import android.text.TextUtils;
-import android.view.Gravity;
-import android.view.View;
-import android.view.ViewGroup;
 import android.webkit.JavascriptInterface;
 import android.webkit.PermissionRequest;
 import android.webkit.WebChromeClient;
@@ -23,8 +17,6 @@ import android.webkit.WebResourceRequest;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
-import android.widget.LinearLayout;
-import android.widget.TextView;
 
 import androidx.appcompat.app.AppCompatActivity;
 import androidx.core.app.ActivityCompat;
@@ -36,22 +28,15 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * Native 4-tab shell: Home, Chat, Study, More.
- * The tabs wrap the local Kyros web app, hide the duplicate in-page tab bar,
- * and expose native hybrid routing, Needle tools, overlay, and permission bridges.
+ * Full-screen Kyros WebView shell. Navigation uses the original glassmorphic
+ * web bottom bar (Home / Chat / Study / More); native bridges provide hybrid
+ * routing, Needle tools, overlay launch, and permission controls.
  */
 public class MainActivity extends AppCompatActivity {
     private static final String KYROS_UI_URL = "http://127.0.0.1:8765/";
     private static final int REQ_PERMS = 101;
 
-    private static final String[] TAB_NAMES = {"home", "chat", "study", "more"};
-    private static final String[] TAB_LABELS = {"Home", "Chat", "Study", "More"};
-    private static final String[] TAB_ICONS = {"\u2302", "\u25C9", "\u25A4", "\u22EF"};
-
     private WebView webView;
-    private LinearLayout[] tabItems;
-    private TextView[] tabIcons;
-    private TextView[] tabLabels;
     private String currentTab = "home";
     private boolean pageReady = false;
 
@@ -83,10 +68,6 @@ public class MainActivity extends AppCompatActivity {
             }
         }));
         callStateObserver.start();
-
-        LinearLayout root = new LinearLayout(this);
-        root.setOrientation(LinearLayout.VERTICAL);
-        root.setBackgroundColor(Color.parseColor("#07111F"));
 
         webView = new WebView(this);
         WebSettings ws = webView.getSettings();
@@ -121,7 +102,6 @@ public class MainActivity extends AppCompatActivity {
                 super.onPageFinished(view, url);
                 pageReady = true;
                 injectNavigationBridge(view);
-                view.postDelayed(() -> selectWebTab(currentTab), 450L);
             }
 
             @Override
@@ -136,19 +116,7 @@ public class MainActivity extends AppCompatActivity {
                 }
             }
         });
-        root.addView(webView, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
-
-        View divider = new View(this);
-        divider.setBackgroundColor(Color.parseColor("#20324D"));
-        root.addView(divider, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, Math.max(1, dp(1))));
-
-        root.addView(buildBottomNav(), new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-
-        setContentView(root);
-        setTabUi("home");
+        setContentView(webView);
         webView.loadUrl(KYROS_UI_URL);
 
         if (Settings.canDrawOverlays(this)) {
@@ -156,116 +124,21 @@ public class MainActivity extends AppCompatActivity {
         }
     }
 
-    private LinearLayout buildBottomNav() {
-        LinearLayout nav = new LinearLayout(this);
-        nav.setOrientation(LinearLayout.HORIZONTAL);
-        nav.setBackgroundColor(Color.parseColor("#0D1B2D"));
-        nav.setGravity(Gravity.CENTER_VERTICAL);
-        nav.setPadding(dp(8), dp(6), dp(8), dp(8));
-        nav.setElevation(dp(12));
-
-        tabItems = new LinearLayout[TAB_NAMES.length];
-        tabIcons = new TextView[TAB_NAMES.length];
-        tabLabels = new TextView[TAB_NAMES.length];
-
-        for (int i = 0; i < TAB_NAMES.length; i++) {
-            final String tabName = TAB_NAMES[i];
-            LinearLayout item = new LinearLayout(this);
-            item.setOrientation(LinearLayout.VERTICAL);
-            item.setGravity(Gravity.CENTER);
-            item.setClickable(true);
-            item.setFocusable(true);
-            item.setPadding(dp(4), dp(6), dp(4), dp(6));
-            item.setOnClickListener(v -> selectNativeTab(tabName));
-
-            TextView icon = new TextView(this);
-            icon.setText(TAB_ICONS[i]);
-            icon.setTextSize(19f);
-            icon.setGravity(Gravity.CENTER);
-            icon.setIncludeFontPadding(false);
-            item.addView(icon);
-
-            TextView label = new TextView(this);
-            label.setText(TAB_LABELS[i]);
-            label.setTextSize(11f);
-            label.setTypeface(Typeface.DEFAULT_BOLD);
-            label.setGravity(Gravity.CENTER);
-            label.setLetterSpacing(0.04f);
-            label.setPadding(0, dp(3), 0, 0);
-            item.addView(label);
-
-            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-            lp.setMargins(dp(2), 0, dp(2), 0);
-            nav.addView(item, lp);
-
-            tabItems[i] = item;
-            tabIcons[i] = icon;
-            tabLabels[i] = label;
-        }
-        return nav;
-    }
-
-    private void selectNativeTab(String requested) {
-        String name = normalizeTab(requested);
-        currentTab = name;
-        setTabUi(name);
-        selectWebTab(name);
-    }
-
-    private void selectWebTab(String name) {
-        if (!pageReady || webView == null) {
-            return;
-        }
-        String safe = normalizeTab(name);
-        try {
-            webView.evaluateJavascript(
-                    "window.KyrosSetTab && window.KyrosSetTab('" + safe + "');", null);
-        } catch (Exception ignored) {
-        }
-    }
-
-    private void setTabUi(String requested) {
-        String selected = normalizeTab(requested);
-        currentTab = selected;
-        if (tabItems == null) {
-            return;
-        }
-        for (int i = 0; i < TAB_NAMES.length; i++) {
-            boolean active = TAB_NAMES[i].equals(selected);
-            GradientDrawable bg = new GradientDrawable();
-            bg.setColor(active ? Color.parseColor("#12243A") : Color.TRANSPARENT);
-            bg.setCornerRadius(dp(16));
-            if (active) {
-                bg.setStroke(Math.max(1, dp(1)), Color.parseColor("#20C8F5"));
-            }
-            tabItems[i].setBackground(bg);
-            int color = Color.parseColor(active ? "#20C8F5" : "#91A3B8");
-            tabIcons[i].setTextColor(color);
-            tabLabels[i].setTextColor(active ? Color.parseColor("#F3F7FC") : color);
-        }
-    }
-
     private String normalizeTab(String raw) {
         if (raw != null) {
-            for (String name : TAB_NAMES) {
-                if (name.equalsIgnoreCase(raw.trim())) {
-                    return name;
-                }
+            String clean = raw.trim().toLowerCase();
+            if ("home".equals(clean) || "chat".equals(clean)
+                    || "study".equals(clean) || "more".equals(clean)) {
+                return clean;
             }
         }
         return "home";
     }
 
     private void injectNavigationBridge(WebView view) {
+        // Keep the web glassmorphic bottom nav visible; only expose a small
+        // programmatic tab helper for native bridges/notifications.
         String js = "(function(){"
-                + "var id='kyros-native-nav-css';"
-                + "if(!document.getElementById(id)){"
-                + "var s=document.createElement('style');s.id=id;"
-                + "s.textContent='.tabbar-wrap{display:none!important}"
-                + ".screen{padding-bottom:24px!important}"
-                + ".screen.chat-screen{padding-bottom:12px!important}';"
-                + "document.head.appendChild(s);}"
                 + "window.KyrosSetTab=function(tab){"
                 + "var b=document.querySelector('.tab[data-tab=\"'+tab+'\"]');"
                 + "if(b){b.click();return;}"
@@ -413,10 +286,6 @@ public class MainActivity extends AppCompatActivity {
         });
     }
 
-    private int dp(float value) {
-        return (int) (value * getResources().getDisplayMetrics().density);
-    }
-
     public class KyrosNativeBridge {
         @JavascriptInterface
         public boolean canDrawOverlays() {
@@ -475,12 +344,7 @@ public class MainActivity extends AppCompatActivity {
 
         @JavascriptInterface
         public void notifyTab(String tab) {
-            runOnUiThread(() -> {
-                String clean = normalizeTab(tab);
-                if (!clean.equals(currentTab)) {
-                    setTabUi(clean);
-                }
-            });
+            runOnUiThread(() -> currentTab = normalizeTab(tab));
         }
 
         @JavascriptInterface
