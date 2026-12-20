@@ -4,6 +4,7 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.content.pm.ResolveInfo;
+import android.net.Uri;
 import android.os.Handler;
 import android.os.Looper;
 import android.text.TextUtils;
@@ -130,6 +131,7 @@ public class NeedleToolRouter {
         public final JSONObject arguments;
         public final String summary;
         List<ToolCall> remaining;
+        String backendInstruction = "";
 
         PendingConfirmation(String tool, JSONObject arguments, String summary, List<ToolCall> remaining) {
             this.id = "confirm_" + UUID.randomUUID().toString().replace("-", "");
@@ -226,12 +228,50 @@ public class NeedleToolRouter {
         return pendingConfirmation == null ? new JSONObject() : pendingConfirmation.toJson();
     }
 
-    /** True when the instruction maps directly to one of the ten bounded device tools. */
+    /** True when the instruction is a device/UI automation request that Needle should handle. */
     public boolean matchesDeviceAction(String instruction) {
         if (instruction == null || instruction.trim().isEmpty()) {
             return false;
         }
-        return !parseDeterministicCalls(instruction).isEmpty();
+        String clean = stripWakePrefix(instruction.trim());
+        if (clean.isEmpty()) {
+            return false;
+        }
+        if (!parseDeterministicCalls(clean).isEmpty()) {
+            return true;
+        }
+        return looksLikeAutomation(clean);
+    }
+
+    /**
+     * Broad but conservative automation classifier. It deliberately excludes general
+     * questions so ordinary chat still reaches the hybrid LLM router.
+     */
+    private boolean looksLikeAutomation(String raw) {
+        String clean = stripWakePrefix(raw).toLowerCase(Locale.ROOT);
+        if (clean.isEmpty()) {
+            return false;
+        }
+        return clean.matches("^(?:turn|switch)\\s+(?:on|off)\\b.*\\b(?:flashlight|torch|wifi|wi-fi|bluetooth|airplane|dnd|do not disturb)\\b.*$")
+                || clean.matches("^(?:set|change|adjust|increase|decrease|mute|unmute|dim|brighten|maximize|minimize)\\b.*\\b(?:brightness|volume|sound|audio)\\b.*$")
+                || clean.matches("^(?:vibrate|buzz)\\b.*$")
+                || clean.matches("^(?:check|show|get|read|tell\\s+me|what(?:'s|\\s+is))\\b.*\\b(?:battery|charging|sensors?|accelerometer|gyroscope|magnetometer|clipboard|location|gps|notifications?|sms|texts?|messages?)\\b.*$")
+                || clean.matches("^(?:take|capture|snap)\\s+(?:a\\s+)?(?:photo|picture|pic|selfie)\\b.*$")
+                || clean.matches("^(?:read|check|show|get|list)\\s+(?:my\\s+)?(?:recent\\s+)?(?:sms|texts?|messages?)\\b.*$")
+                || clean.matches("^(?:search|find|look\\s*up|play|watch)\\s+.+\\s+(?:on|in)\\s+\\S+.*$")
+                || clean.matches("^(?:navigate|directions)\\s+to\\b.*$")
+                || clean.matches("^(?:go\\s+home|go\\s+back|recent\\s+apps|take\\s+(?:a\\s+)?screenshot|lock\\s+(?:the\\s+)?screen|read\\s+(?:the\\s+)?screen|press\\s+(?:home|back))\\b.*$")
+                || clean.matches("^(?:tap|click|press|swipe|scroll|type|write|subscribe)\\b.*$")
+                || clean.matches("^(?:save|add|store)\\s+(?:a\\s+)?(?:new\\s+)?(?:contact|number)\\b.*$")
+                || clean.matches("^(?:send|text)\\s+.*\\b(?:sms|message|whatsapp)\\b.*$")
+                || clean.matches("^(?:open|launch|start)\\s+.+\\b(?:and|then)\\s+(?:search|play|find|watch)\\b.*$");
+    }
+
+    private String stripWakePrefix(String raw) {
+        if (raw == null) {
+            return "";
+        }
+        return raw.replaceFirst("(?i)^(?:hey\\s+kyros|kyros|please|can\\s+you|could\\s+you)\\s+", "").trim();
     }
 
     public void beginTask() {
@@ -290,11 +330,14 @@ public class NeedleToolRouter {
                 finish(callback, ToolResult.aborted("", "Aborted."));
                 return;
             }
-            if (callsResult.isEmpty()) {
-                finish(callback, ToolResult.fail("", "No matching device tool was found for: " + clean));
+            if (!callsResult.isEmpty()) {
+                runSequence(callsResult, 0, callback);
                 return;
             }
-            runSequence(callsResult, 0, callback);
+            // Needle tools outside the ten bounded native UI tools (flashlight, volume,
+            // battery, sensors, SMS, Accessibility queue, ...) execute through the
+            // local Kyros backend / Needle microservice.
+            executeBackendAutomation(clean, false, callback);
         });
     }
 
@@ -312,6 +355,11 @@ public class NeedleToolRouter {
         if (!approved) {
             KyrosRuntime.setOrbState(OrbState.IDLE);
             finish(callback, ToolResult.ok(pending.tool, "Cancelled " + pending.tool + ".", new JSONObject()));
+            return;
+        }
+        if (!TextUtils.isEmpty(pending.backendInstruction)) {
+            KyrosRuntime.setOrbState(OrbState.EXECUTING);
+            executeBackendAutomation(pending.backendInstruction, true, callback);
             return;
         }
         ToolCall call = new ToolCall(pending.tool, pending.arguments);
@@ -681,6 +729,26 @@ public class NeedleToolRouter {
             }
 
             m = java.util.regex.Pattern.compile(
+                    "^(?:open|launch|start)\\s+(?:the\\s+)?([a-z0-9 ._:-]+?)\\s+(?:app\\s+)?(?:and\\s+(?:then\\s+)?)?(?:search|find|look\\s*up|play|watch)\\s+(.+)$",
+                    java.util.regex.Pattern.CASE_INSENSITIVE).matcher(clean);
+            if (m.matches()) {
+                out.add(new ToolCall(TOOL_OPEN_APP, new JSONObject()
+                        .put("app", m.group(1).trim())
+                        .put("query", m.group(2).trim())));
+                return out;
+            }
+
+            m = java.util.regex.Pattern.compile(
+                    "^(?:search|find|look\\s*up|play|watch)\\s+(.+?)\\s+(?:on|in)\\s+([a-z0-9 ._:-]+)$",
+                    java.util.regex.Pattern.CASE_INSENSITIVE).matcher(clean);
+            if (m.matches()) {
+                out.add(new ToolCall(TOOL_OPEN_APP, new JSONObject()
+                        .put("app", m.group(2).trim())
+                        .put("query", m.group(1).trim())));
+                return out;
+            }
+
+            m = java.util.regex.Pattern.compile(
                     "^(?:open|launch|start)\\s+(?:the\\s+)?(.+?)(?:\\s+app)?$",
                     java.util.regex.Pattern.CASE_INSENSITIVE).matcher(clean);
             if (m.matches()) {
@@ -754,26 +822,37 @@ public class NeedleToolRouter {
             List<ToolCall> mapped = new ArrayList<>();
             try {
                 JSONObject body = new JSONObject();
+                String base = KyrosPrefs.getBackendUrl(appContext).replaceAll("/+$", "");
                 body.put("prompt", instruction);
                 body.put("execute", false);
-                body.put("confidence_threshold", 0.45);
+                body.put("confidence_threshold", 0.30);
                 body.put("protected_tools", new JSONArray().put("send_sms").put("make_phone_call"));
                 KyrosHttp.Response response = KyrosHttp.postJson(
-                        "http://127.0.0.1:8085/device-action", body,
-                        java.util.Collections.singletonMap("Origin", KyrosPrefs.getBackendUrl(appContext)),
-                        5000, 20000);
+                        needleRouterUrl(), body,
+                        java.util.Collections.singletonMap("Origin", base),
+                        4000, 20000);
                 JSONObject obj = response.json();
+                boolean routed = response.ok && "needle".equals(obj.optString("routed", ""));
                 JSONArray calls = obj.optJSONArray("function_calls");
-                if (calls != null) {
+                if (routed && calls != null) {
+                    boolean complete = true;
                     for (int i = 0; i < calls.length(); i++) {
                         JSONObject call = calls.optJSONObject(i);
                         if (call == null) {
                             continue;
                         }
                         ToolCall mappedCall = mapNeedleCall(call, instruction);
-                        if (mappedCall != null) {
-                            mapped.add(mappedCall);
+                        if (mappedCall == null) {
+                            // A backend-only tool (flashlight, battery, volume, ...) is in the
+                            // sequence. Execute the whole request through the Needle router so
+                            // the native tools are not silently dropped.
+                            complete = false;
+                            break;
                         }
+                        mapped.add(mappedCall);
+                    }
+                    if (!complete) {
+                        mapped.clear();
                     }
                 }
             } catch (Exception ignored) {
@@ -799,7 +878,12 @@ public class NeedleToolRouter {
             }
             if ("open_android_app".equals(name)) {
                 String app = args.optString("app_name", args.optString("app", ""));
-                return new ToolCall(TOOL_OPEN_APP, new JSONObject().put("app", app));
+                String query = args.optString("query", args.optString("search_query", ""));
+                JSONObject openArgs = new JSONObject().put("app", app);
+                if (!TextUtils.isEmpty(query)) {
+                    openArgs.put("query", query);
+                }
+                return new ToolCall(TOOL_OPEN_APP, openArgs);
             }
             if ("make_phone_call".equals(name)) {
                 String target = args.optString("phone_number", args.optString("contact_name", ""));
@@ -808,6 +892,8 @@ public class NeedleToolRouter {
             if ("forward_to_accessibility_service".equals(name)) {
                 String instruction = args.optString("instruction", originalInstruction);
                 List<ToolCall> parsed = parseDeterministicCalls(instruction);
+                // Global actions (home/back/screenshot/lock) are queued and executed by
+                // KyrosAccessibilityService through the backend fallback below.
                 return parsed.isEmpty() ? null : parsed.get(0);
             }
         } catch (Exception ignored) {
@@ -822,17 +908,23 @@ public class NeedleToolRouter {
             return;
         }
         String key = raw.toLowerCase(Locale.ROOT);
+        String query = args.optString("query", args.optString("search_query", "")).trim();
         PackageManager pm = appContext.getPackageManager();
         Intent launch = null;
         String packageName = APP_HINTS.get(key);
         if (!TextUtils.isEmpty(packageName)) {
-            launch = pm.getLaunchIntentForPackage(packageName);
+            if (!query.isEmpty()) {
+                launch = buildInAppQueryIntent(packageName, key, query);
+            }
+            if (launch == null) {
+                launch = pm.getLaunchIntentForPackage(packageName);
+            }
         }
         if (launch == null) {
             String normalized = key.replaceAll("[^a-z0-9]", "");
-            Intent query = new Intent(Intent.ACTION_MAIN);
-            query.addCategory(Intent.CATEGORY_LAUNCHER);
-            List<ResolveInfo> apps = pm.queryIntentActivities(query, 0);
+            Intent launcherQuery = new Intent(Intent.ACTION_MAIN);
+            launcherQuery.addCategory(Intent.CATEGORY_LAUNCHER);
+            List<ResolveInfo> apps = pm.queryIntentActivities(launcherQuery, 0);
             String bestPackage = "";
             for (ResolveInfo info : apps) {
                 if (info.activityInfo == null) {
@@ -871,6 +963,204 @@ public class NeedleToolRouter {
         } catch (Exception exc) {
             finish(callback, ToolResult.fail(TOOL_OPEN_APP, "Could not open " + raw + ": " + exc.getMessage()));
         }
+    }
+
+    private Intent buildInAppQueryIntent(String packageName, String key, String query) {
+        try {
+            Intent view = new Intent(Intent.ACTION_VIEW);
+            view.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            String pkg = packageName == null ? "" : packageName;
+            String encoded = Uri.encode(query);
+            if (pkg.contains("youtube")) {
+                view.setData(Uri.parse("https://www.youtube.com/results?search_query=" + encoded));
+            } else if (pkg.contains("spotify")) {
+                view.setData(Uri.parse("spotify:search:" + encoded));
+            } else if (pkg.contains("maps")) {
+                view.setData(Uri.parse("geo:0,0?q=" + encoded));
+            } else if (pkg.contains("chrome") || "browser".equals(key)) {
+                view.setData(Uri.parse("https://www.google.com/search?q=" + encoded));
+            } else if (pkg.contains("vending")) {
+                view.setData(Uri.parse("market://search?q=" + encoded));
+            } else if (pkg.contains("whatsapp")) {
+                view.setData(Uri.parse("https://wa.me/?text=" + encoded));
+            } else if (pkg.contains("settings")) {
+                String action = settingsActionFor(query);
+                if (action.isEmpty()) {
+                    return null;
+                }
+                view.setAction(action);
+                view.setData(null);
+            } else {
+                return null;
+            }
+            view.setPackage(pkg);
+            return view;
+        } catch (Exception ignored) {
+            return null;
+        }
+    }
+
+    private String settingsActionFor(String query) {
+        String q = query == null ? "" : query.toLowerCase(Locale.ROOT);
+        if (q.contains("wifi") || q.contains("wi-fi")) {
+            return android.provider.Settings.ACTION_WIFI_SETTINGS;
+        }
+        if (q.contains("bluetooth")) {
+            return android.provider.Settings.ACTION_BLUETOOTH_SETTINGS;
+        }
+        if (q.contains("display")) {
+            return android.provider.Settings.ACTION_DISPLAY_SETTINGS;
+        }
+        if (q.contains("sound")) {
+            return android.provider.Settings.ACTION_SOUND_SETTINGS;
+        }
+        if (q.contains("battery")) {
+            return android.provider.Settings.ACTION_BATTERY_SAVER_SETTINGS;
+        }
+        if (q.contains("app")) {
+            return android.provider.Settings.ACTION_APPLICATION_SETTINGS;
+        }
+        if (q.contains("storage")) {
+            return android.provider.Settings.ACTION_INTERNAL_STORAGE_SETTINGS;
+        }
+        if (q.contains("accessibility")) {
+            return android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS;
+        }
+        if (q.contains("location")) {
+            return android.provider.Settings.ACTION_LOCATION_SOURCE_SETTINGS;
+        }
+        return "";
+    }
+
+    /**
+     * The local Needle router microservice listens on port 8085 without auth, while the
+     * main backend /api/device-action route requires a paired browser session. Native
+     * overlays therefore talk to the loopback router directly.
+     */
+    private String needleRouterUrl() {
+        String base = KyrosPrefs.getBackendUrl(appContext).trim();
+        try {
+            java.net.URI uri = java.net.URI.create(base);
+            String host = uri.getHost();
+            if (host == null || host.isEmpty()) {
+                host = "127.0.0.1";
+            }
+            return "http://" + host + ":8085/device-action";
+        } catch (Exception ignored) {
+            return "http://127.0.0.1:8085/device-action";
+        }
+    }
+
+    private void executeBackendAutomation(String instruction, boolean approved, Callback callback) {
+        ioExecutor.execute(() -> {
+            ToolResult result;
+            try {
+                String base = KyrosPrefs.getBackendUrl(appContext).replaceAll("/+$", "");
+                JSONObject body = new JSONObject();
+                body.put("prompt", instruction);
+                body.put("execute", true);
+                body.put("confidence_threshold", 0.30);
+                if (!approved) {
+                    body.put("protected_tools", new JSONArray().put("send_sms").put("make_phone_call"));
+                }
+                KyrosHttp.Response response = KyrosHttp.postJson(
+                        needleRouterUrl(), body,
+                        java.util.Collections.singletonMap("Origin", base),
+                        4000, 20000);
+                JSONObject obj = response.json();
+                if (!response.ok || !obj.optBoolean("ok", false)) {
+                    String err = obj.optString("error", "");
+                    result = ToolResult.fail("needle",
+                            err.isEmpty() ? "Needle 3 backend unreachable (HTTP " + response.code + ")." : err);
+                } else if (obj.optBoolean("requires_approval", false)) {
+                    JSONArray blocked = obj.optJSONArray("blocked_tools");
+                    StringBuilder blockedBuilder = new StringBuilder();
+                    if (blocked != null) {
+                        for (int i = 0; i < blocked.length(); i++) {
+                            if (blockedBuilder.length() > 0) {
+                                blockedBuilder.append(", ");
+                            }
+                            blockedBuilder.append(blocked.optString(i));
+                        }
+                    }
+                    String blockedText = blockedBuilder.length() == 0
+                            ? "protected action" : blockedBuilder.toString();
+                    JSONObject args = new JSONObject();
+                    args.put("blocked_tools", blocked == null ? new JSONArray() : blocked);
+                    PendingConfirmation pending = new PendingConfirmation(
+                            "needle", args,
+                            "Needle action requires confirmation: " + blockedText,
+                            new ArrayList<>());
+                    pending.backendInstruction = instruction;
+                    pendingConfirmation = pending;
+                    result = ToolResult.confirmation("needle",
+                            "Confirm before running " + blockedText + ".", pending.toJson());
+                } else if (!"needle".equals(obj.optString("routed", ""))) {
+                    result = ToolResult.fail("needle",
+                            "Needle 3 could not match this automation request.");
+                } else {
+                    String tool = "needle";
+                    JSONArray calls = obj.optJSONArray("function_calls");
+                    if (calls != null && calls.length() > 0) {
+                        JSONObject first = calls.optJSONObject(0);
+                        if (first != null) {
+                            tool = first.optString("name", tool);
+                        }
+                    }
+                    result = ToolResult.ok(tool, summarizeNeedleResults(obj), obj);
+                }
+            } catch (Exception exc) {
+                result = ToolResult.fail("needle",
+                        "Needle 3 backend error: " + (exc.getMessage() == null
+                                ? exc.getClass().getSimpleName() : exc.getMessage()));
+            }
+            ToolResult finalResult = result;
+            mainHandler.post(() -> finish(callback, finalResult));
+        });
+    }
+
+    private String summarizeNeedleResults(JSONObject obj) {
+        StringBuilder out = new StringBuilder();
+        JSONArray results = obj.optJSONArray("results");
+        if (results != null) {
+            for (int i = 0; i < results.length(); i++) {
+                JSONObject item = results.optJSONObject(i);
+                if (item == null) {
+                    continue;
+                }
+                String tool = item.optString("tool", "device_action");
+                JSONObject output = item.optJSONObject("output");
+                String detail = "";
+                if (output != null) {
+                    if (!output.optBoolean("ok", true)) {
+                        detail = output.optString("error", output.optString("stderr", "failed"));
+                    } else if (output.opt("data") != null) {
+                        detail = output.opt("data").toString();
+                    } else if (!TextUtils.isEmpty(output.optString("stdout", ""))) {
+                        detail = output.optString("stdout", "");
+                    } else if (!TextUtils.isEmpty(output.optString("state", ""))) {
+                        detail = output.optString("state", "");
+                    } else {
+                        detail = output.toString();
+                    }
+                } else {
+                    detail = item.optString("error", item.toString());
+                }
+                if (out.length() > 0) {
+                    out.append("\n");
+                }
+                out.append(tool).append(": ").append(detail);
+            }
+        }
+        if (out.length() == 0) {
+            JSONArray calls = obj.optJSONArray("function_calls");
+            if (calls != null && calls.length() > 0) {
+                out.append("Needle 3 executed ").append(calls.length()).append(" action(s).");
+            } else {
+                out.append("Needle 3 completed the request.");
+            }
+        }
+        return out.toString();
     }
 
     private void finish(Callback callback, ToolResult result) {

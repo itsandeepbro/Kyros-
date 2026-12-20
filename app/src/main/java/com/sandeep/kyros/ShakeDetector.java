@@ -44,8 +44,10 @@ public class ShakeDetector implements SensorEventListener {
             if (accelerometer == null) {
                 return;
             }
+            // FASTEST catches short acceleration peaks that a 50 Hz game-rate
+            // listener can miss on some devices.
             registered = sensorManager.registerListener(
-                    this, accelerometer, SensorManager.SENSOR_DELAY_GAME);
+                    this, accelerometer, SensorManager.SENSOR_DELAY_FASTEST);
             lastShakeElapsedMs = 0L;
         } catch (Exception ignored) {
             registered = false;

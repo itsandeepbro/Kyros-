@@ -9,6 +9,7 @@ import android.app.PendingIntent;
 import android.app.Service;
 import android.content.Context;
 import android.content.Intent;
+import android.content.pm.ServiceInfo;
 import android.graphics.Color;
 import android.graphics.PixelFormat;
 import android.graphics.Typeface;
@@ -98,7 +99,7 @@ public class KyrosOverlayService extends Service {
     public void onCreate() {
         super.onCreate();
         createNotificationChannel();
-        startForeground(NOTIF_ID, buildNotification());
+        ensureForeground();
         windowManager = (WindowManager) getSystemService(WINDOW_SERVICE);
 
         providerRouter = new ConversationProviderRouter(this);
@@ -122,8 +123,24 @@ public class KyrosOverlayService extends Service {
         mainHandler.post(hudPollRunnable);
     }
 
+    private void ensureForeground() {
+        try {
+            if (Build.VERSION.SDK_INT >= 34) {
+                startForeground(NOTIF_ID, buildNotification(), ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE);
+            } else {
+                startForeground(NOTIF_ID, buildNotification());
+            }
+        } catch (Exception exc) {
+            try {
+                startForeground(NOTIF_ID, buildNotification());
+            } catch (Exception ignored) {
+            }
+        }
+    }
+
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
+        ensureForeground();
         if (intent != null) {
             String action = intent.getAction();
             String source = intent.getStringExtra(EXTRA_SOURCE);

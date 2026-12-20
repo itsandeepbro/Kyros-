@@ -119,8 +119,23 @@ public class MainActivity extends AppCompatActivity {
         setContentView(webView);
         webView.loadUrl(KYROS_UI_URL);
 
+        startOverlayService();
+        webView.postDelayed(this::maybeRequestOverlayPermission, 1200L);
+    }
+
+    private void maybeRequestOverlayPermission() {
         if (Settings.canDrawOverlays(this)) {
-            startOverlayService();
+            return;
+        }
+        android.content.SharedPreferences prefs = getSharedPreferences(KyrosPrefs.PREFS_NAME, MODE_PRIVATE);
+        if (prefs.getBoolean("overlay_permission_prompted", false)) {
+            return;
+        }
+        prefs.edit().putBoolean("overlay_permission_prompted", true).apply();
+        try {
+            startActivity(new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                    Uri.parse("package:" + getPackageName())));
+        } catch (Exception ignored) {
         }
     }
 
@@ -167,9 +182,7 @@ public class MainActivity extends AppCompatActivity {
     @Override
     protected void onResume() {
         super.onResume();
-        if (Settings.canDrawOverlays(this)) {
-            startOverlayService();
-        }
+        startOverlayService();
     }
 
     @Override
@@ -216,11 +229,14 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void startOverlayService() {
-        Intent svc = new Intent(this, KyrosOverlayService.class);
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            startForegroundService(svc);
-        } else {
-            startService(svc);
+        try {
+            Intent svc = new Intent(this, KyrosOverlayService.class);
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                startForegroundService(svc);
+            } else {
+                startService(svc);
+            }
+        } catch (Exception ignored) {
         }
     }
 

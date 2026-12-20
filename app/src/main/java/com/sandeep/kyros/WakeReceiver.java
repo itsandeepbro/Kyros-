@@ -40,30 +40,26 @@ public class WakeReceiver extends BroadcastReceiver {
         KyrosRuntime.setLastWakeSource(source);
         context.getApplicationContext();
 
-        if (!Settings.canDrawOverlays(context)) {
-            // No overlay permission yet: show the compact activity fallback so the wake is not lost.
-            try {
-                Intent popup = new Intent(context, KyrosPopupActivity.class);
-                popup.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                popup.putExtra("wake", true);
-                popup.putExtra(EXTRA_SOURCE, source);
-                context.startActivity(popup);
-            } catch (Exception ignored) {
-            }
-            return;
-        }
-
+        // Always start the service: even without overlay permission it registers the
+        // accelerometer shake detector and its showWakePopup() path opens the popup activity.
         Intent serviceIntent = new Intent(context, KyrosOverlayService.class);
         serviceIntent.setAction(KyrosOverlayService.ACTION_SHOW_WAKE);
         serviceIntent.putExtra(EXTRA_SOURCE, source);
+        boolean serviceStarted = false;
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 context.startForegroundService(serviceIntent);
             } else {
                 context.startService(serviceIntent);
             }
+            serviceStarted = true;
         } catch (Exception exc) {
-            // Background FGS restrictions on some MIUI/Android versions: fall back to popup activity.
+            serviceStarted = false;
+        }
+        if (!serviceStarted) {
+            // Background FGS restriction or missing service: show the compact activity
+            // fallback so the wake is never lost. (The service itself handles the
+            // no-overlay-permission fallback when it starts successfully.)
             try {
                 Intent popup = new Intent(context, KyrosPopupActivity.class);
                 popup.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
