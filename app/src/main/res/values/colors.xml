@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="kyros_bg">#07111F</color>
+    <color name="kyros_surface">#0D1B2D</color>
+    <color name="kyros_surface_alt">#12243A</color>
+    <color name="kyros_cyan">#20C8F5</color>
+    <color name="kyros_violet">#987BFF</color>
+    <color name="kyros_text">#F3F7FC</color>
+    <color name="kyros_muted">#91A3B8</color>
+    <color name="kyros_transparent">#00000000</color>
+</resources>

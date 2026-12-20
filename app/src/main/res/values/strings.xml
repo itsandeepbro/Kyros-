@@ -2,4 +2,9 @@
 <resources>
     <string name="app_name">Kyros</string>
     <string name="a11y_description">Allows Kyros to read on-screen context and perform autonomous UI navigation steps when requested.</string>
+    <string name="overlay_channel_name">Kyros Overlay</string>
+    <string name="overlay_notification_title">Kyros HUD Active</string>
+    <string name="overlay_notification_text">Say Kyros or shake to open the assistant overlay</string>
+    <string name="provider_mode_auto">Automatic failover (Gemini online, offline fallback)</string>
+    <string name="provider_mode_manual">Manual provider selection</string>
 </resources>

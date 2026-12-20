@@ -19,16 +19,24 @@ import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.widget.FrameLayout;
 
+import org.json.JSONObject;
+
 /**
- * Compact / Big / Small Hands-Free floating Midnight Glass card over active apps.
- * Supports HTML & 3D Mode at http://127.0.0.1:8765/mini.
+ * Fallback compact / big / hands-free Midnight Glass card shown when overlay
+ * permission is unavailable or the foreground overlay service cannot start.
+ * Loads http://127.0.0.1:8765/kyros_popup.html?wake=1 and shares the native
+ * hybrid provider + Needle tool bridges.
  */
 public class KyrosPopupActivity extends Activity {
-    private static final String BASE_POPUP_URL = "http://127.0.0.1:8765/mini";
+    private static final String BASE_POPUP_URL = "http://127.0.0.1:8765/kyros_popup.html";
+    private static final String WAKE_POPUP_URL = "http://127.0.0.1:8765/kyros_popup.html?wake=1";
     private FrameLayout scrim;
     private WebView webView;
     private FrameLayout card;
     private DisplayMetrics dm;
+    private ConversationProviderRouter providerRouter;
+    private NeedleToolRouter toolRouter;
+    private CallStateObserver callStateObserver;
 
     @SuppressLint("SetJavaScriptEnabled")
     @Override
@@ -39,6 +47,21 @@ public class KyrosPopupActivity extends Activity {
         }
         dm = getResources().getDisplayMetrics();
 
+        providerRouter = new ConversationProviderRouter(this);
+        toolRouter = new NeedleToolRouter(this, result -> {
+            if (result != null) {
+                deliverNativeResult("tool", result.toJson());
+            }
+        });
+        callStateObserver = new CallStateObserver(this, inCall -> runOnUiThread(() -> {
+            KyrosRuntime.setCallActive(inCall);
+            if (inCall) {
+                providerRouter.cancel();
+                toolRouter.abort("Call interrupted the running task.");
+            }
+        }));
+        callStateObserver.start();
+
         scrim = new FrameLayout(this);
         scrim.setBackgroundColor(Color.argb(65, 7, 17, 31));
         scrim.setOnClickListener(v -> finish());
@@ -46,11 +69,13 @@ public class KyrosPopupActivity extends Activity {
         card = new FrameLayout(this);
         GradientDrawable bg = new GradientDrawable();
         bg.setColor(Color.parseColor("#0D1B2D"));
-        bg.setCornerRadius(42f);
-        bg.setStroke(3, Color.parseColor("#20C8F5"));
+        bg.setCornerRadius(dp(20));
+        bg.setStroke(Math.max(1, dp(2)), Color.parseColor("#20C8F5"));
         card.setBackground(bg);
         card.setClipToOutline(true);
-        card.setOnClickListener(v -> { /* keep inside card touchable */ });
+        card.setOnClickListener(v -> {
+            // Keep touches inside the card from dismissing it.
+        });
 
         String mode = getIntent() != null ? getIntent().getStringExtra("mode") : "card";
         applyCardSize(mode != null ? mode : "card");
@@ -60,34 +85,57 @@ public class KyrosPopupActivity extends Activity {
         ws.setJavaScriptEnabled(true);
         ws.setDomStorageEnabled(true);
         ws.setCacheMode(WebSettings.LOAD_NO_CACHE);
+        ws.setMediaPlaybackRequiresUserGesture(false);
+        ws.setMixedContentMode(WebSettings.MIXED_CONTENT_ALWAYS_ALLOW);
         webView.setBackgroundColor(Color.TRANSPARENT);
         webView.addJavascriptInterface(new PopupBridge(), "KyrosNative");
         webView.setWebChromeClient(new WebChromeClient() {
             @Override
             public void onPermissionRequest(PermissionRequest request) {
-                request.grant(request.getResources());
+                try {
+                    if (checkSelfPermission(android.Manifest.permission.RECORD_AUDIO)
+                            == android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                        request.grant(request.getResources());
+                    } else {
+                        request.deny();
+                    }
+                } catch (Exception ignored) {
+                    try {
+                        request.deny();
+                    } catch (Exception ignoredAgain) {
+                    }
+                }
             }
         });
-        webView.setWebViewClient(new WebViewClient());
+        webView.setWebViewClient(new WebViewClient() {
+            @Override
+            public void onPageFinished(WebView view, String url) {
+                super.onPageFinished(view, url);
+                KyrosWebBridge.install(view);
+            }
+        });
         webView.loadUrl(buildUrl(mode));
 
-        card.addView(webView, new FrameLayout.LayoutParams(
+        FrameLayout.LayoutParams webLp = new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.MATCH_PARENT
-        ));
+                ViewGroup.LayoutParams.MATCH_PARENT);
+        card.addView(webView, webLp);
         scrim.addView(card);
         setContentView(scrim);
     }
 
     private String buildUrl(String mode) {
-        if ("big".equalsIgnoreCase(mode)) {
+        String clean = mode == null ? "card" : mode;
+        if ("big".equalsIgnoreCase(clean)) {
             return BASE_POPUP_URL + "?big=1&wake=1";
         }
-        return BASE_POPUP_URL + "?wake=1";
+        return WAKE_POPUP_URL;
     }
 
     private void applyCardSize(String mode) {
-        if (card == null || dm == null) return;
+        if (card == null || dm == null) {
+            return;
+        }
         float wFrac = 0.92f;
         int heightPx = (int) (dm.heightPixels * 0.54f);
         boolean isSmall = "small".equalsIgnoreCase(mode);
@@ -110,11 +158,14 @@ public class KyrosPopupActivity extends Activity {
         }
         FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
                 (int) (dm.widthPixels * wFrac),
-                heightPx
-        );
+                heightPx);
         lp.gravity = Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL;
-        lp.bottomMargin = (int) (20 * dm.density);
+        lp.bottomMargin = dp(20);
         card.setLayoutParams(lp);
+    }
+
+    private int dp(float value) {
+        return (int) (value * dm.density);
     }
 
     @Override
@@ -127,15 +178,157 @@ public class KyrosPopupActivity extends Activity {
         }
     }
 
+    @Override
+    protected void onDestroy() {
+        if (callStateObserver != null) {
+            callStateObserver.stop();
+        }
+        if (toolRouter != null) {
+            toolRouter.shutdown();
+        }
+        if (providerRouter != null) {
+            providerRouter.shutdown();
+        }
+        if (webView != null) {
+            try {
+                webView.destroy();
+            } catch (Exception ignored) {
+            }
+            webView = null;
+        }
+        super.onDestroy();
+    }
+
+    private void askProvider(String message) {
+        if (KyrosRuntime.isCallActive()) {
+            JSONObject payload = new JSONObject();
+            try {
+                payload.put("ok", false);
+                payload.put("error", "Muted during call.");
+            } catch (Exception ignored) {
+            }
+            deliverNativeResult("chat", payload);
+            return;
+        }
+        providerRouter.ask(message, new java.util.ArrayList<>(), result ->
+                deliverNativeResult("chat", result == null ? new JSONObject() : result.toJson()));
+    }
+
+    private void submitPrompt(String message) {
+        String clean = message == null ? "" : message.trim();
+        if (clean.isEmpty()) {
+            return;
+        }
+        if (toolRouter.matchesDeviceAction(clean)) {
+            KyrosRuntime.setOrbState(OrbState.EXECUTING);
+            toolRouter.routeInstruction(clean, result ->
+                    deliverNativeResult("tool", result == null ? new JSONObject() : result.toJson()));
+            return;
+        }
+        askProvider(clean);
+    }
+
+    private void routeNativeTool(String tool, String argsJson, boolean confirmed) {
+        JSONObject args = new JSONObject();
+        try {
+            if (argsJson != null && !argsJson.trim().isEmpty()) {
+                args = new JSONObject(argsJson);
+            }
+        } catch (Exception ignored) {
+        }
+        toolRouter.executeTool(tool, args, confirmed, result ->
+                deliverNativeResult("tool", result == null ? new JSONObject() : result.toJson()));
+    }
+
+    private void deliverNativeResult(String kind, JSONObject payload) {
+        runOnUiThread(() -> {
+            if (webView == null || payload == null) {
+                return;
+            }
+            try {
+                JSONObject envelope = new JSONObject();
+                envelope.put("kind", kind);
+                envelope.put("payload", payload);
+                String js = "window.KyrosNativeResult && window.KyrosNativeResult("
+                        + JSONObject.quote(envelope.toString()) + ");";
+                webView.evaluateJavascript(js, null);
+            } catch (Exception ignored) {
+            }
+        });
+    }
+
     public class PopupBridge {
         @JavascriptInterface
         public void closePopup() {
-            runOnUiThread(() -> finish());
+            runOnUiThread(KyrosPopupActivity.this::finish);
         }
 
         @JavascriptInterface
         public void setPopupMode(String mode) {
             runOnUiThread(() -> applyCardSize(mode));
+        }
+
+        @JavascriptInterface
+        public void askNative(String message) {
+            runOnUiThread(() -> askProvider(message));
+        }
+
+        @JavascriptInterface
+        public void ask(String message) {
+            runOnUiThread(() -> askProvider(message));
+        }
+
+        @JavascriptInterface
+        public void submitPrompt(String message) {
+            runOnUiThread(() -> KyrosPopupActivity.this.submitPrompt(message));
+        }
+
+        @JavascriptInterface
+        public void routeTool(String tool, String argsJson, boolean confirmed) {
+            runOnUiThread(() -> routeNativeTool(tool, argsJson, confirmed));
+        }
+
+        @JavascriptInterface
+        public void routeInstruction(String instruction) {
+            runOnUiThread(() -> {
+                KyrosRuntime.setOrbState(OrbState.EXECUTING);
+                toolRouter.routeInstruction(instruction, result ->
+                        deliverNativeResult("tool", result == null ? new JSONObject() : result.toJson()));
+            });
+        }
+
+        @JavascriptInterface
+        public void confirmPending(String id, boolean approved) {
+            runOnUiThread(() -> toolRouter.confirmPending(id, approved, result ->
+                    deliverNativeResult("tool", result == null ? new JSONObject() : result.toJson())));
+        }
+
+        @JavascriptInterface
+        public void abortTools() {
+            runOnUiThread(() -> toolRouter.abort("User aborted tools."));
+        }
+
+        @JavascriptInterface
+        public String getOrbState() {
+            return KyrosRuntime.getOrbState().label();
+        }
+
+        @JavascriptInterface
+        public boolean isCallActive() {
+            return KyrosRuntime.isCallActive();
+        }
+
+        @JavascriptInterface
+        public String getProviderConfig() {
+            return providerRouter.configurationJson().toString();
+        }
+
+        @JavascriptInterface
+        public void setProviderMode(String mode, String preferredProvider) {
+            runOnUiThread(() -> {
+                KyrosPrefs.setProviderMode(KyrosPopupActivity.this, mode);
+                KyrosPrefs.setPreferredProvider(KyrosPopupActivity.this, preferredProvider);
+            });
         }
     }
 }

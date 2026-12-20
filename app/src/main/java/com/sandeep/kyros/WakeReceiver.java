@@ -1,0 +1,90 @@
+package com.sandeep.kyros;
+
+import android.content.BroadcastReceiver;
+import android.content.Context;
+import android.content.Intent;
+import android.os.Build;
+import android.provider.Settings;
+
+/**
+ * Receives the Termux/Python wake-word broadcast and accelerometer shake wake events.
+ *
+ * adb/Termux contract:
+ *   am broadcast -a com.sandeep.kyros.WAKE --es source "openwakeword" \
+ *       -n com.sandeep.kyros/.WakeReceiver
+ */
+public class WakeReceiver extends BroadcastReceiver {
+    public static final String ACTION_WAKE = "com.sandeep.kyros.WAKE";
+    public static final String EXTRA_SOURCE = "source";
+    public static final String SOURCE_OPENWAKEWORD = "openwakeword";
+    public static final String SOURCE_SHAKE = "shake";
+
+    @Override
+    public void onReceive(Context context, Intent intent) {
+        if (context == null || intent == null) {
+            return;
+        }
+        String action = intent.getAction();
+        if (action != null && !ACTION_WAKE.equals(action)
+                && !KyrosOverlayService.ACTION_SHOW_WAKE.equals(action)) {
+            return;
+        }
+        // Call-state observer: mute wake-word/TTS while a call is ringing or active.
+        if (KyrosRuntime.isCallActive()) {
+            return;
+        }
+        String source = intent.getStringExtra(EXTRA_SOURCE);
+        if (source == null || source.trim().isEmpty()) {
+            source = "unknown";
+        }
+        KyrosRuntime.setLastWakeSource(source);
+        context.getApplicationContext();
+
+        if (!Settings.canDrawOverlays(context)) {
+            // No overlay permission yet: show the compact activity fallback so the wake is not lost.
+            try {
+                Intent popup = new Intent(context, KyrosPopupActivity.class);
+                popup.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                popup.putExtra("wake", true);
+                popup.putExtra(EXTRA_SOURCE, source);
+                context.startActivity(popup);
+            } catch (Exception ignored) {
+            }
+            return;
+        }
+
+        Intent serviceIntent = new Intent(context, KyrosOverlayService.class);
+        serviceIntent.setAction(KyrosOverlayService.ACTION_SHOW_WAKE);
+        serviceIntent.putExtra(EXTRA_SOURCE, source);
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                context.startForegroundService(serviceIntent);
+            } else {
+                context.startService(serviceIntent);
+            }
+        } catch (Exception exc) {
+            // Background FGS restrictions on some MIUI/Android versions: fall back to popup activity.
+            try {
+                Intent popup = new Intent(context, KyrosPopupActivity.class);
+                popup.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                popup.putExtra("wake", true);
+                popup.putExtra(EXTRA_SOURCE, source);
+                context.startActivity(popup);
+            } catch (Exception ignored) {
+            }
+        }
+    }
+
+    /** Fires the exact same WAKE intent used by the Python openWakeWord bridge. */
+    public static void dispatchWake(Context context, String source) {
+        if (context == null || KyrosRuntime.isCallActive()) {
+            return;
+        }
+        String cleanSource = source == null || source.trim().isEmpty() ? "unknown" : source.trim();
+        KyrosRuntime.setLastWakeSource(cleanSource);
+        Intent wake = new Intent(ACTION_WAKE);
+        wake.setClassName(context.getPackageName(), WakeReceiver.class.getName());
+        wake.putExtra(EXTRA_SOURCE, cleanSource);
+        context.sendBroadcast(wake);
+    }
+}
