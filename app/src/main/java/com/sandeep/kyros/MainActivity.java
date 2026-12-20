@@ -334,9 +334,15 @@ public class MainActivity extends AppCompatActivity {
         @JavascriptInterface
         public void openPopup() {
             runOnUiThread(() -> {
-                Intent i = new Intent(MainActivity.this, KyrosPopupActivity.class);
-                i.putExtra("wake", true);
-                startActivity(i);
+                if (Settings.canDrawOverlays(MainActivity.this)) {
+                    startOverlayService();
+                    WakeReceiver.dispatchWake(MainActivity.this, "app_button");
+                } else {
+                    Intent i = new Intent(MainActivity.this, KyrosPopupActivity.class);
+                    i.putExtra("wake", true);
+                    i.putExtra("mode", "mini");
+                    startActivity(i);
+                }
             });
         }
 

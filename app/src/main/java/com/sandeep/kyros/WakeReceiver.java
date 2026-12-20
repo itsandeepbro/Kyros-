@@ -37,6 +37,10 @@ public class WakeReceiver extends BroadcastReceiver {
         if (source == null || source.trim().isEmpty()) {
             source = "unknown";
         }
+        String mode = intent.getStringExtra(KyrosOverlayService.EXTRA_MODE);
+        if (mode == null || mode.trim().isEmpty()) {
+            mode = "mini";
+        }
         KyrosRuntime.setLastWakeSource(source);
         context.getApplicationContext();
 
@@ -45,6 +49,7 @@ public class WakeReceiver extends BroadcastReceiver {
         Intent serviceIntent = new Intent(context, KyrosOverlayService.class);
         serviceIntent.setAction(KyrosOverlayService.ACTION_SHOW_WAKE);
         serviceIntent.putExtra(EXTRA_SOURCE, source);
+        serviceIntent.putExtra(KyrosOverlayService.EXTRA_MODE, mode);
         boolean serviceStarted = false;
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -65,6 +70,7 @@ public class WakeReceiver extends BroadcastReceiver {
                 popup.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
                 popup.putExtra("wake", true);
                 popup.putExtra(EXTRA_SOURCE, source);
+                popup.putExtra(KyrosOverlayService.EXTRA_MODE, mode);
                 context.startActivity(popup);
             } catch (Exception ignored) {
             }
@@ -81,6 +87,7 @@ public class WakeReceiver extends BroadcastReceiver {
         Intent wake = new Intent(ACTION_WAKE);
         wake.setClassName(context.getPackageName(), WakeReceiver.class.getName());
         wake.putExtra(EXTRA_SOURCE, cleanSource);
+        wake.putExtra(KyrosOverlayService.EXTRA_MODE, "mini");
         context.sendBroadcast(wake);
     }
 }

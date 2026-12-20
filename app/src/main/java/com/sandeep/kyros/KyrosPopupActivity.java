@@ -29,7 +29,9 @@ import org.json.JSONObject;
  */
 public class KyrosPopupActivity extends Activity {
     private static final String BASE_POPUP_URL = "http://127.0.0.1:8765/kyros_popup.html";
-    private static final String WAKE_POPUP_URL = "http://127.0.0.1:8765/kyros_popup.html?wake=1";
+    private static final String WAKE_POPUP_URL = "http://127.0.0.1:8765/kyros_popup.html?mode=mini&wake=1";
+    private String currentMode = "mini";
+    private int compactHeightPx = 0;
     private FrameLayout scrim;
     private WebView webView;
     private FrameLayout card;
@@ -77,8 +79,9 @@ public class KyrosPopupActivity extends Activity {
             // Keep touches inside the card from dismissing it.
         });
 
-        String mode = getIntent() != null ? getIntent().getStringExtra("mode") : "card";
-        applyCardSize(mode != null ? mode : "card");
+        String mode = getIntent() != null ? getIntent().getStringExtra("mode") : "mini";
+        currentMode = (mode == null || mode.trim().isEmpty()) ? "mini" : mode.trim().toLowerCase();
+        applyCardSize(currentMode);
 
         webView = new WebView(this);
         WebSettings ws = webView.getSettings();
@@ -125,42 +128,55 @@ public class KyrosPopupActivity extends Activity {
     }
 
     private String buildUrl(String mode) {
-        String clean = mode == null ? "card" : mode;
-        if ("big".equalsIgnoreCase(clean)) {
-            return BASE_POPUP_URL + "?big=1&wake=1";
+        String clean = mode == null ? "mini" : mode.trim().toLowerCase();
+        if ("big".equals(clean)) {
+            return BASE_POPUP_URL + "?mode=big&big=1&wake=1";
+        }
+        if ("3d".equals(clean)) {
+            return BASE_POPUP_URL + "?mode=3d&big=1&wake=1";
+        }
+        if ("small".equals(clean) || "stop_touch".equals(clean)) {
+            return BASE_POPUP_URL + "?mode=small&wake=1";
         }
         return WAKE_POPUP_URL;
+    }
+
+    private int maxCompactPx() {
+        return Math.min(dp(292), Math.max(dp(210), (int) (dm.heightPixels * 0.40f)));
     }
 
     private void applyCardSize(String mode) {
         if (card == null || dm == null) {
             return;
         }
-        float wFrac = 0.92f;
-        int heightPx = (int) (dm.heightPixels * 0.54f);
-        boolean isSmall = "small".equalsIgnoreCase(mode);
-        if ("big".equalsIgnoreCase(mode)) {
-            wFrac = 0.95f;
+        String clean = (mode == null || mode.trim().isEmpty()) ? "mini" : mode.trim().toLowerCase();
+        currentMode = clean;
+        int widthPx = Math.max(dp(280), dm.widthPixels - dp(20));
+        int heightPx = compactHeightPx > 0
+                ? Math.max(dp(150), Math.min(compactHeightPx, maxCompactPx()))
+                : Math.min(dp(250), maxCompactPx());
+        boolean isBig = "big".equals(clean) || "3d".equals(clean);
+        boolean isSmall = "small".equals(clean) || "stop_touch".equals(clean);
+        if (isBig) {
+            widthPx = (int) (dm.widthPixels * 0.95f);
             heightPx = (int) (dm.heightPixels * 0.86f);
         } else if (isSmall) {
-            wFrac = 0.78f;
-            heightPx = (int) (74 * dm.density);
+            widthPx = Math.min(dp(280), dm.widthPixels - dp(20));
+            heightPx = dp(52);
         }
         if (scrim != null) {
-            scrim.setBackgroundColor(isSmall ? Color.TRANSPARENT : Color.argb(65, 7, 17, 31));
+            scrim.setBackgroundColor((isSmall || !isBig) ? Color.TRANSPARENT : Color.argb(65, 7, 17, 31));
         }
         if (getWindow() != null) {
-            if (isSmall) {
+            if (isSmall || !isBig) {
                 getWindow().addFlags(WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL);
             } else {
                 getWindow().clearFlags(WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL);
             }
         }
-        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
-                (int) (dm.widthPixels * wFrac),
-                heightPx);
+        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(widthPx, heightPx);
         lp.gravity = Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL;
-        lp.bottomMargin = dp(20);
+        lp.bottomMargin = dp(12);
         card.setLayoutParams(lp);
     }
 
@@ -171,10 +187,12 @@ public class KyrosPopupActivity extends Activity {
     @Override
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
-        String mode = intent != null ? intent.getStringExtra("mode") : "card";
-        applyCardSize(mode != null ? mode : "card");
+        String mode = intent != null ? intent.getStringExtra("mode") : "mini";
+        currentMode = (mode == null || mode.trim().isEmpty()) ? "mini" : mode.trim().toLowerCase();
+        compactHeightPx = 0;
+        applyCardSize(currentMode);
         if (webView != null) {
-            webView.loadUrl(buildUrl(mode));
+            webView.loadUrl(buildUrl(currentMode));
         }
     }
 
@@ -266,6 +284,33 @@ public class KyrosPopupActivity extends Activity {
         @JavascriptInterface
         public void setPopupMode(String mode) {
             runOnUiThread(() -> applyCardSize(mode));
+        }
+
+        @JavascriptInterface
+        public void setCompactHeightDp(int dpHeight) {
+            runOnUiThread(() -> {
+                if (!"big".equals(currentMode) && !"3d".equals(currentMode)
+                        && !"small".equals(currentMode) && !"stop_touch".equals(currentMode)
+                        && dpHeight > 40) {
+                    compactHeightPx = dp(dpHeight);
+                    applyCardSize(currentMode);
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public void setInputFocus(boolean focused) {
+            // Activity window already tracks IME focus naturally.
+        }
+
+        @JavascriptInterface
+        public void setStopTouch(boolean enabled) {
+            runOnUiThread(() -> {
+                boolean curSmall = "small".equals(currentMode) || "stop_touch".equals(currentMode);
+                if (enabled != curSmall) {
+                    applyCardSize(enabled ? "small" : "mini");
+                }
+            });
         }
 
         @JavascriptInterface

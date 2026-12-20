@@ -22,9 +22,12 @@ import android.provider.Settings;
 import android.text.TextUtils;
 import android.util.DisplayMetrics;
 import android.view.Gravity;
+import android.view.MotionEvent;
 import android.view.View;
+import android.view.ViewConfiguration;
 import android.view.ViewGroup;
 import android.view.WindowManager;
+import android.view.inputmethod.InputMethodManager;
 import android.webkit.JavascriptInterface;
 import android.webkit.PermissionRequest;
 import android.webkit.WebChromeClient;
@@ -52,18 +55,23 @@ public class KyrosOverlayService extends Service {
     public static final String ACTION_SHOW_WAKE = "com.sandeep.kyros.ACTION_SHOW_WAKE";
     public static final String ACTION_NEON_BORDER = "com.sandeep.kyros.ACTION_NEON_BORDER";
     public static final String EXTRA_SOURCE = "source";
+    public static final String EXTRA_MODE = "mode";
     public static final String POPUP_URL = "http://127.0.0.1:8765/kyros_popup.html";
-    public static final String WAKE_POPUP_URL = "http://127.0.0.1:8765/kyros_popup.html?wake=1";
+    public static final String WAKE_POPUP_URL = "http://127.0.0.1:8765/kyros_popup.html?mode=mini&wake=1";
 
     private static final String CHANNEL_ID = "kyros_overlay_channel";
     private static final int NOTIF_ID = 4101;
     private static final long BORDER_DURATION_MS = 4500L;
     private static final long HUD_POLL_MS = 1200L;
+    private static final int DRAG_HANDLE_DP = 18;
+    private static final int MAX_COMPACT_DP = 292;
+    private static final int DEFAULT_COMPACT_WEB_DP = 236;
 
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private final ExecutorService ioExecutor = Executors.newSingleThreadExecutor();
     private WindowManager windowManager;
     private LinearLayout cardView;
+    private FrameLayout dragHandleView;
     private WebView webView;
     private TextView orbStateView;
     private TextView expandButton;
@@ -72,8 +80,14 @@ public class KyrosOverlayService extends Service {
     private View pillView;
     private View neonBorderView;
     private ObjectAnimator borderPulse;
+    private String overlayMode = "mini";
     private boolean expanded = false;
+    private boolean stopTouchMode = false;
+    private boolean inputFocused = false;
     private boolean overlayVisible = false;
+    private int compactContentPx = 0;
+    private int cardOffsetX = 0;
+    private int cardOffsetY = -1;
     private volatile boolean pausedWakeByCall = false;
     private volatile boolean destroyed = false;
 
@@ -144,12 +158,14 @@ public class KyrosOverlayService extends Service {
         if (intent != null) {
             String action = intent.getAction();
             String source = intent.getStringExtra(EXTRA_SOURCE);
+            String requestedMode = intent.getStringExtra(EXTRA_MODE);
             if (ACTION_NEON_BORDER.equals(action)) {
                 showNeonBorder(BORDER_DURATION_MS);
             } else if (ACTION_SHOW_WAKE.equals(action) || WakeReceiver.ACTION_WAKE.equals(action)) {
                 if (!KyrosRuntime.isCallActive()) {
                     KyrosRuntime.setLastWakeSource(source == null ? "unknown" : source);
-                    showWakePopup(source == null ? "unknown" : source);
+                    showWakePopup(source == null ? "unknown" : source,
+                            TextUtils.isEmpty(requestedMode) ? "mini" : requestedMode);
                 }
             }
         }
@@ -157,37 +173,66 @@ public class KyrosOverlayService extends Service {
     }
 
     private void showWakePopup(String source) {
+        showWakePopup(source, "mini");
+    }
+
+    private void showWakePopup(String source, String requestedMode) {
+        String cleanMode = TextUtils.isEmpty(requestedMode) ? "mini" : requestedMode.trim().toLowerCase();
+        boolean nextBig = "big".equals(cleanMode) || "3d".equals(cleanMode);
+        boolean nextSmall = "small".equals(cleanMode) || "stop_touch".equals(cleanMode);
         if (!Settings.canDrawOverlays(this)) {
             try {
                 Intent popup = new Intent(this, KyrosPopupActivity.class);
                 popup.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
                 popup.putExtra("wake", true);
                 popup.putExtra(EXTRA_SOURCE, source);
+                popup.putExtra(EXTRA_MODE, nextBig ? cleanMode : (nextSmall ? "small" : "mini"));
                 startActivity(popup);
             } catch (Exception ignored) {
             }
             return;
         }
         showNeonBorder(BORDER_DURATION_MS);
-        expanded = false;
+        overlayMode = nextBig ? cleanMode : (nextSmall ? "small" : "mini");
+        expanded = nextBig;
+        stopTouchMode = nextSmall;
+        inputFocused = false;
+        if (!nextBig && !nextSmall) {
+            compactContentPx = 0;
+            cardOffsetX = 0;
+            cardOffsetY = (int) dp(12);
+        }
+        boolean wasHidden = (cardView == null);
         ensureOverlayCard();
         if (cardView == null) {
             return;
         }
         overlayVisible = true;
-        hidePill();
+        if (stopTouchMode) {
+            showPill();
+        } else {
+            hidePill();
+        }
+        applyWindowState();
         updateOrbUi(OrbState.LISTENING);
         KyrosRuntime.setOrbState(OrbState.LISTENING);
         if (webView != null) {
-            webView.loadUrl(buildPopupUrl(false));
+            String targetUrl = buildPopupUrl(overlayMode);
+            if (wasHidden || TextUtils.isEmpty(webView.getUrl()) || !targetUrl.equals(webView.getUrl())) {
+                webView.loadUrl(targetUrl);
+            } else {
+                webView.evaluateJavascript(
+                        "window.kyrosSetMode && window.kyrosSetMode(" + JSONObject.quote(overlayMode) + ");",
+                        null);
+            }
         }
         cardView.setVisibility(View.VISIBLE);
         cardView.setAlpha(0f);
-        cardView.setTranslationY(dp(220));
+        cardView.setTranslationY(dp(140));
         cardView.animate()
-                .alpha(1f)
+                .alpha(stopTouchMode ? 0.90f : 1f)
                 .translationY(0f)
-                .setDuration(260L)
+                .setDuration(220L)
                 .start();
     }
 
@@ -198,72 +243,91 @@ public class KyrosOverlayService extends Service {
         LinearLayout card = new LinearLayout(this);
         card.setOrientation(LinearLayout.VERTICAL);
         GradientDrawable background = new GradientDrawable();
-        background.setColor(Color.parseColor("#0D1B2D"));
+        background.setColor(Color.parseColor("#EC0D1B2D"));
         background.setCornerRadius(dp(18));
-        background.setStroke((int) dp(2), Color.parseColor("#20C8F5"));
+        background.setStroke(Math.max(1, (int) dp(1.5f)), Color.parseColor("#20C8F5"));
         card.setBackground(background);
         card.setClipToOutline(true);
         card.setElevation(dp(18));
 
-        LinearLayout header = new LinearLayout(this);
-        header.setOrientation(LinearLayout.HORIZONTAL);
-        header.setGravity(Gravity.CENTER_VERTICAL);
-        header.setPadding((int) dp(14), (int) dp(10), (int) dp(10), (int) dp(5));
+        FrameLayout handleBar = new FrameLayout(this);
+        int handleHeight = (int) dp(DRAG_HANDLE_DP);
+        View grip = new View(this);
+        GradientDrawable gripBg = new GradientDrawable();
+        gripBg.setColor(Color.parseColor("#8820C8F5"));
+        gripBg.setCornerRadius(dp(999));
+        grip.setBackground(gripBg);
+        FrameLayout.LayoutParams gripLp = new FrameLayout.LayoutParams((int) dp(38), Math.max(3, (int) dp(3.5f)));
+        gripLp.gravity = Gravity.CENTER;
+        handleBar.addView(grip, gripLp);
 
-        orbDot = new View(this);
-        LinearLayout.LayoutParams dotLp = new LinearLayout.LayoutParams((int) dp(10), (int) dp(10));
-        dotLp.setMargins(0, 0, (int) dp(8), 0);
-        orbDot.setLayoutParams(dotLp);
-        orbDot.setBackground(orbDrawable(Color.parseColor("#20C8F5")));
-        header.addView(orbDot);
+        handleBar.setOnTouchListener(new View.OnTouchListener() {
+            private float downRawX;
+            private float downRawY;
+            private int startX;
+            private int startY;
+            private boolean dragged;
+            private final int slop = ViewConfiguration.get(KyrosOverlayService.this).getScaledTouchSlop();
 
-        TextView title = new TextView(this);
-        title.setText("KYROS");
-        title.setTextColor(Color.parseColor("#F3F7FC"));
-        title.setTextSize(14f);
-        title.setTypeface(Typeface.DEFAULT_BOLD);
-        title.setLetterSpacing(0.08f);
-        header.addView(title);
-
-        orbStateView = new TextView(this);
-        orbStateView.setText(OrbState.IDLE.label());
-        orbStateView.setTextColor(Color.parseColor("#20C8F5"));
-        orbStateView.setTextSize(10.5f);
-        orbStateView.setTypeface(Typeface.DEFAULT_BOLD);
-        orbStateView.setPadding((int) dp(7), (int) dp(3), (int) dp(7), (int) dp(3));
-        GradientDrawable stateBg = new GradientDrawable();
-        stateBg.setColor(Color.parseColor("#12243A"));
-        stateBg.setCornerRadius(dp(999));
-        stateBg.setStroke((int) dp(1), Color.parseColor("#20C8F5"));
-        orbStateView.setBackground(stateBg);
-        LinearLayout.LayoutParams stateLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        stateLp.setMargins((int) dp(8), 0, 0, 0);
-        orbStateView.setLayoutParams(stateLp);
-        header.addView(orbStateView);
-
-        View spacer = new View(this);
-        header.addView(spacer, new LinearLayout.LayoutParams(0, 1, 1f));
-
-        expandButton = new TextView(this);
-        expandButton.setText("⤢");
-        expandButton.setTextColor(Color.parseColor("#91A3B8"));
-        expandButton.setTextSize(20f);
-        expandButton.setGravity(Gravity.CENTER);
-        expandButton.setPadding((int) dp(8), 0, (int) dp(8), 0);
-        expandButton.setOnClickListener(v -> toggleExpanded());
-        header.addView(expandButton);
-
-        TextView close = new TextView(this);
-        close.setText("✕");
-        close.setTextColor(Color.parseColor("#91A3B8"));
-        close.setTextSize(17f);
-        close.setGravity(Gravity.CENTER);
-        close.setPadding((int) dp(8), 0, (int) dp(4), 0);
-        close.setOnClickListener(v -> hideOverlay());
-        header.addView(close);
-        card.addView(header, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+            @Override
+            public boolean onTouch(View v, MotionEvent ev) {
+                if (cardView == null || windowManager == null || expanded) {
+                    return false;
+                }
+                DisplayMetrics dm = getResources().getDisplayMetrics();
+                switch (ev.getActionMasked()) {
+                    case MotionEvent.ACTION_DOWN:
+                        downRawX = ev.getRawX();
+                        downRawY = ev.getRawY();
+                        startX = cardOffsetX;
+                        startY = cardOffsetY >= 0 ? cardOffsetY : (int) dp(12);
+                        dragged = false;
+                        return true;
+                    case MotionEvent.ACTION_MOVE: {
+                        float dx = ev.getRawX() - downRawX;
+                        float dy = ev.getRawY() - downRawY;
+                        if (Math.abs(dx) > slop || Math.abs(dy) > slop) {
+                            dragged = true;
+                        }
+                        if (dragged) {
+                            int nextY = startY - (int) dy;
+                            if (nextY < 0) {
+                                cardView.setTranslationY(Math.min(dp(80), -nextY));
+                                nextY = 0;
+                            } else {
+                                cardView.setTranslationY(0f);
+                            }
+                            int maxY = Math.max((int) dp(24), dm.heightPixels - Math.max(cardView.getHeight(), (int) dp(260)));
+                            cardOffsetY = Math.min(maxY, nextY);
+                            WindowManager.LayoutParams lp = overlayLayoutParams();
+                            lp.x = startX;
+                            lp.y = cardOffsetY;
+                            try {
+                                windowManager.updateViewLayout(cardView, lp);
+                            } catch (Exception ignored) {
+                            }
+                        }
+                        return true;
+                    }
+                    case MotionEvent.ACTION_UP:
+                    case MotionEvent.ACTION_CANCEL: {
+                        float dy = ev.getRawY() - downRawY;
+                        if (cardView != null) {
+                            cardView.setTranslationY(0f);
+                        }
+                        if (dragged && dy > dp(54)) {
+                            hideOverlay();
+                        }
+                        return true;
+                    }
+                    default:
+                        return false;
+                }
+            }
+        });
+        dragHandleView = handleBar;
+        card.addView(handleBar, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, handleHeight));
 
         webView = new WebView(this);
         WebSettings ws = webView.getSettings();
@@ -308,9 +372,25 @@ public class KyrosOverlayService extends Service {
             }
         });
         card.addView(webView, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+                ViewGroup.LayoutParams.MATCH_PARENT, clampedCompactWebPx(), 0f));
         cardView = card;
         addCardToWindow();
+    }
+
+    private int maxCompactCardPx() {
+        DisplayMetrics dm = getResources().getDisplayMetrics();
+        int maxByDp = (int) dp(MAX_COMPACT_DP);
+        int maxByScreen = Math.max((int) dp(210), (int) (dm.heightPixels * 0.40f));
+        return Math.min(maxByDp, maxByScreen);
+    }
+
+    private int clampedCompactWebPx() {
+        int handlePx = (int) dp(DRAG_HANDLE_DP);
+        int maxWeb = Math.max((int) dp(148), maxCompactCardPx() - handlePx);
+        if (compactContentPx > 0) {
+            return Math.max((int) dp(148), Math.min(compactContentPx, maxWeb));
+        }
+        return Math.min((int) dp(DEFAULT_COMPACT_WEB_DP), maxWeb);
     }
 
     private void addCardToWindow() {
@@ -322,6 +402,7 @@ public class KyrosOverlayService extends Service {
             windowManager.addView(cardView, lp);
         } catch (Exception exc) {
             cardView = null;
+            dragHandleView = null;
             webView = null;
         }
     }
@@ -331,49 +412,131 @@ public class KyrosOverlayService extends Service {
         int type = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
                 ? WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
                 : WindowManager.LayoutParams.TYPE_PHONE;
-        int height = expanded ? ViewGroup.LayoutParams.MATCH_PARENT
-                : Math.max((int) dp(320), (int) (dm.heightPixels * 0.58f));
+        int width;
+        int height;
+        int flags = WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
+                | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN;
+        if (stopTouchMode) {
+            width = Math.min((int) dp(280), dm.widthPixels - (int) dp(20));
+            height = ViewGroup.LayoutParams.WRAP_CONTENT;
+            flags |= WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                    | WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE;
+        } else if (expanded) {
+            width = ViewGroup.LayoutParams.MATCH_PARENT;
+            height = (int) (dm.heightPixels * 0.88f);
+            if (!inputFocused) {
+                flags |= WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE;
+            }
+        } else {
+            width = Math.max((int) dp(280), dm.widthPixels - (int) dp(20));
+            height = ViewGroup.LayoutParams.WRAP_CONTENT;
+            if (!inputFocused) {
+                flags |= WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE;
+            }
+        }
         WindowManager.LayoutParams lp = new WindowManager.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
+                width,
                 height,
                 type,
-                WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
-                        | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+                flags,
                 PixelFormat.TRANSLUCENT);
         lp.gravity = Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL;
-        lp.x = 0;
-        lp.y = expanded ? 0 : (int) dp(8);
+        lp.x = expanded ? 0 : cardOffsetX;
+        lp.y = expanded ? 0 : (cardOffsetY >= 0 ? cardOffsetY : (int) dp(12));
         lp.softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE;
         return lp;
     }
 
-    private void toggleExpanded() {
-        setExpanded(!expanded);
-    }
-
-    private void setExpanded(boolean next) {
-        if (cardView == null) {
+    private void applyWindowState() {
+        if (cardView == null || windowManager == null) {
             return;
         }
-        expanded = next;
-        if (expandButton != null) {
-            expandButton.setText(expanded ? "⤡" : "⤢");
+        if (dragHandleView != null) {
+            dragHandleView.setVisibility(stopTouchMode ? View.GONE : View.VISIBLE);
+        }
+        cardView.setAlpha(stopTouchMode ? 0.90f : 1.0f);
+        if (webView != null) {
+            LinearLayout.LayoutParams webLp;
+            if (stopTouchMode) {
+                webLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, (int) dp(42), 0f);
+            } else if (expanded) {
+                webLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f);
+            } else {
+                webLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, clampedCompactWebPx(), 0f);
+            }
+            webView.setLayoutParams(webLp);
         }
         try {
             windowManager.updateViewLayout(cardView, overlayLayoutParams());
         } catch (Exception ignored) {
         }
-        if (webView != null) {
-            webView.loadUrl(buildPopupUrl(expanded));
+    }
+
+    private void setPopupModeInternal(String mode) {
+        String clean = TextUtils.isEmpty(mode) ? "mini" : mode.trim().toLowerCase();
+        boolean nextBig = "big".equals(clean) || "3d".equals(clean);
+        boolean nextSmall = "small".equals(clean) || "stop_touch".equals(clean);
+        overlayMode = nextBig ? clean : (nextSmall ? "small" : "mini");
+        expanded = nextBig;
+        stopTouchMode = nextSmall;
+        if (stopTouchMode || nextBig) {
+            inputFocused = false;
+        }
+        if (stopTouchMode) {
+            showPill();
+        } else {
+            hidePill();
+        }
+        applyWindowState();
+    }
+
+    private void setInputFocusInternal(boolean focused) {
+        if (stopTouchMode || cardView == null || webView == null) {
+            inputFocused = false;
+            applyWindowState();
+            return;
+        }
+        if (inputFocused == focused) {
+            return;
+        }
+        inputFocused = focused;
+        applyWindowState();
+        InputMethodManager imm = (InputMethodManager) getSystemService(INPUT_METHOD_SERVICE);
+        if (focused) {
+            cardView.setFocusableInTouchMode(true);
+            webView.setFocusable(true);
+            webView.setFocusableInTouchMode(true);
+            webView.requestFocus();
+            mainHandler.postDelayed(() -> {
+                if (inputFocused && webView != null && imm != null) {
+                    imm.showSoftInput(webView, InputMethodManager.SHOW_IMPLICIT);
+                }
+            }, 40L);
+        } else if (imm != null) {
+            imm.hideSoftInputFromWindow(webView.getWindowToken(), 0);
         }
     }
 
-    private String buildPopupUrl(boolean big) {
-        return big ? POPUP_URL + "?wake=1&big=1" : WAKE_POPUP_URL;
+    private String buildPopupUrl(String mode) {
+        String clean = TextUtils.isEmpty(mode) ? "mini" : mode.trim().toLowerCase();
+        if ("big".equals(clean)) {
+            return POPUP_URL + "?mode=big&big=1&wake=1";
+        }
+        if ("3d".equals(clean)) {
+            return POPUP_URL + "?mode=3d&big=1&wake=1";
+        }
+        if ("small".equals(clean) || "stop_touch".equals(clean)) {
+            return POPUP_URL + "?mode=small&wake=1";
+        }
+        return WAKE_POPUP_URL;
     }
 
     private void hideOverlay() {
         overlayVisible = false;
+        stopTouchMode = false;
+        expanded = false;
+        inputFocused = false;
+        compactContentPx = 0;
         if (cardView != null && windowManager != null) {
             try {
                 windowManager.removeView(cardView);
@@ -390,6 +553,7 @@ public class KyrosOverlayService extends Service {
         }
         webView = null;
         cardView = null;
+        dragHandleView = null;
         orbStateView = null;
         expandButton = null;
         orbDot = null;
@@ -404,7 +568,7 @@ public class KyrosOverlayService extends Service {
 
     private void showPill() {
         if (windowManager == null || pillView != null || !Settings.canDrawOverlays(this)
-                || overlayVisible) {
+                || (overlayVisible && !stopTouchMode)) {
             return;
         }
         TextView pill = new TextView(this);
@@ -419,7 +583,6 @@ public class KyrosOverlayService extends Service {
         bg.setStroke((int) dp(2), Color.parseColor("#20C8F5"));
         pill.setBackground(bg);
         pill.setElevation(dp(10));
-        pill.setOnClickListener(v -> showWakePopup("pill"));
 
         int type = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
                 ? WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
@@ -433,6 +596,54 @@ public class KyrosOverlayService extends Service {
         lp.gravity = Gravity.BOTTOM | Gravity.END;
         lp.x = (int) dp(16);
         lp.y = (int) dp(120);
+
+        pill.setOnTouchListener(new View.OnTouchListener() {
+            private float downRawX;
+            private float downRawY;
+            private int startX;
+            private int startY;
+            private boolean dragged;
+            private final int slop = ViewConfiguration.get(KyrosOverlayService.this).getScaledTouchSlop();
+
+            @Override
+            public boolean onTouch(View v, MotionEvent ev) {
+                if (windowManager == null) {
+                    return false;
+                }
+                switch (ev.getActionMasked()) {
+                    case MotionEvent.ACTION_DOWN:
+                        downRawX = ev.getRawX();
+                        downRawY = ev.getRawY();
+                        startX = lp.x;
+                        startY = lp.y;
+                        dragged = false;
+                        return true;
+                    case MotionEvent.ACTION_MOVE: {
+                        float dx = ev.getRawX() - downRawX;
+                        float dy = ev.getRawY() - downRawY;
+                        if (Math.abs(dx) > slop || Math.abs(dy) > slop) {
+                            dragged = true;
+                        }
+                        if (dragged) {
+                            lp.x = Math.max(0, startX - (int) dx);
+                            lp.y = Math.max((int) dp(16), startY - (int) dy);
+                            try {
+                                windowManager.updateViewLayout(v, lp);
+                            } catch (Exception ignored) {
+                            }
+                        }
+                        return true;
+                    }
+                    case MotionEvent.ACTION_UP:
+                        if (!dragged) {
+                            showWakePopup("pill", "mini");
+                        }
+                        return true;
+                    default:
+                        return false;
+                }
+            }
+        });
         try {
             windowManager.addView(pill, lp);
             pillView = pill;
@@ -710,7 +921,31 @@ public class KyrosOverlayService extends Service {
 
         @JavascriptInterface
         public void setPopupMode(String mode) {
-            mainHandler.post(() -> setExpanded("big".equalsIgnoreCase(mode)));
+            mainHandler.post(() -> setPopupModeInternal(mode));
+        }
+
+        @JavascriptInterface
+        public void setCompactHeightDp(int contentDp) {
+            mainHandler.post(() -> {
+                if (!expanded && !stopTouchMode && contentDp > 40) {
+                    compactContentPx = (int) dp(contentDp);
+                    applyWindowState();
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public void setInputFocus(boolean focused) {
+            mainHandler.post(() -> setInputFocusInternal(focused));
+        }
+
+        @JavascriptInterface
+        public void setStopTouch(boolean enabled) {
+            mainHandler.post(() -> {
+                if (enabled != stopTouchMode) {
+                    setPopupModeInternal(enabled ? "small" : "mini");
+                }
+            });
         }
 
         @JavascriptInterface
@@ -808,7 +1043,7 @@ public class KyrosOverlayService extends Service {
                 + "<h3 style='color:#20C8F5'>Kyros backend offline</h3>"
                 + "<p style='color:#91A3B8'>Start Termux: <code>kyroswake</code> or "
                 + "<code>bash ~/start_kyros.sh</code></p>"
-                + "<button onclick=\"location.href='" + buildPopupUrl(expanded)
+                + "<button onclick=\"location.href='" + buildPopupUrl(overlayMode)
                 + "'\" style='background:#20C8F5;color:#07111F;border:none;padding:10px 18px;"
                 + "border-radius:12px;font-weight:bold'>Retry</button></body></html>";
     }
