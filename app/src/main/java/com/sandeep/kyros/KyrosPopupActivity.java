@@ -29,7 +29,7 @@ import org.json.JSONObject;
  */
 public class KyrosPopupActivity extends Activity {
     private static final String BASE_POPUP_URL = "http://127.0.0.1:8765/kyros_popup.html";
-    private static final String WAKE_POPUP_URL = "http://127.0.0.1:8765/kyros_popup.html?mode=mini&wake=1";
+    private static final String WAKE_POPUP_URL = "http://127.0.0.1:8765/kyros_popup.html?mode=small&wake=1";
     private String currentMode = "mini";
     private int compactHeightPx = 0;
     private FrameLayout scrim;
@@ -79,7 +79,7 @@ public class KyrosPopupActivity extends Activity {
             // Keep touches inside the card from dismissing it.
         });
 
-        String mode = getIntent() != null ? getIntent().getStringExtra("mode") : "mini";
+        String mode = getIntent() != null ? getIntent().getStringExtra("mode") : "small";
         currentMode = (mode == null || mode.trim().isEmpty()) ? "mini" : mode.trim().toLowerCase();
         applyCardSize(currentMode);
 

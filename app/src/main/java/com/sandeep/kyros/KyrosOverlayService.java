@@ -57,7 +57,7 @@ public class KyrosOverlayService extends Service {
     public static final String EXTRA_SOURCE = "source";
     public static final String EXTRA_MODE = "mode";
     public static final String POPUP_URL = "http://127.0.0.1:8765/kyros_popup.html";
-    public static final String WAKE_POPUP_URL = "http://127.0.0.1:8765/kyros_popup.html?mode=mini&wake=1";
+    public static final String WAKE_POPUP_URL = "http://127.0.0.1:8765/kyros_popup.html?mode=small&wake=1";
 
     private static final String CHANNEL_ID = "kyros_overlay_channel";
     private static final int NOTIF_ID = 4101;

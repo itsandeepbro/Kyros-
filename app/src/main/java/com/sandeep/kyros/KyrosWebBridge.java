@@ -76,9 +76,22 @@ public final class KyrosWebBridge {
                 try { env = JSON.parse(envelopeText); } catch (e) { return; }
                 var payload = env.payload || {};
                 if (env.kind === 'chat') {
+                  var oldLink = el('kyrosNativeLink');
+                  if (oldLink) oldLink.remove();
                   if (payload.ok) {
                     var reply = payload.text || '';
                     setReply(reply, false);
+                    if (payload.open_url) {
+                      var link = document.createElement('a');
+                      link.id = 'kyrosNativeLink';
+                      link.href = 'http://127.0.0.1:8765' + payload.open_url;
+                      link.target = '_blank';
+                      link.rel = 'noopener noreferrer';
+                      link.textContent = '↗ Open ' + payload.open_url;
+                      link.style.cssText = 'display:inline-block;margin-top:6px;padding:5px 10px;border-radius:999px;background:rgba(32,200,245,0.16);border:1px solid #20C8F5;color:#20C8F5;font-size:11px;font-weight:700;text-decoration:none;';
+                      var vh = el('viewHtml');
+                      if (vh) vh.appendChild(link);
+                    }
                     var hint = el('hudHint');
                     if (hint) {
                       hint.textContent = 'Provider: ' + (payload.provider || 'native')
@@ -100,6 +113,8 @@ public final class KyrosWebBridge {
               function submitPrompt(msg) {
                 var old = el('kyrosConfirmBar');
                 if (old) old.remove();
+                var oldLink = el('kyrosNativeLink');
+                if (oldLink) oldLink.remove();
                 var input = el('hudInput');
                 if (input) input.value = '';
                 window.__kyrosNativeLastYou = msg;

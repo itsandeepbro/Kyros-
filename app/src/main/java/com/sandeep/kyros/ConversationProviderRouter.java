@@ -37,7 +37,13 @@ public class ConversationProviderRouter {
 
     private static final String SYSTEM_PROMPT =
             "You are KYROS, a concise, calm J.A.R.V.I.S.-style personal AI assistant for Mr. Sandeep Kumar. "
-                    + "Answer clearly in 1 to 3 short sentences for spoken use. Do not invent device actions.";
+                    + "Answer clearly in 1 to 3 short sentences for spoken use. "
+                    + "Never apologize with 'Sorry sir, I have...' — answer directly or state briefly what is missing.";
+    private static final String[] GEMINI_FAILOVER_MODELS = new String[] {
+            "gemini-3.5-flash-lite",
+            "gemini-3.1-flash-lite",
+            "gemini-flash-lite-latest"
+    };
     private static final long SPEAKING_VISIBLE_MS = 1200L;
 
     public static final class Message {
@@ -57,22 +63,32 @@ public class ConversationProviderRouter {
         public final String model;
         public final boolean failover;
         public final String error;
+        public final String openUrl;
 
         public Result(boolean ok, String text, String provider, String model, boolean failover, String error) {
+            this(ok, text, provider, model, failover, error, "");
+        }
+
+        public Result(boolean ok, String text, String provider, String model, boolean failover, String error, String openUrl) {
             this.ok = ok;
             this.text = text == null ? "" : text;
             this.provider = provider == null ? "" : provider;
             this.model = model == null ? "" : model;
             this.failover = failover;
             this.error = error == null ? "" : error;
+            this.openUrl = openUrl == null ? "" : openUrl;
         }
 
         public static Result success(String text, String provider, String model, boolean failover) {
-            return new Result(true, text, provider, model, failover, "");
+            return new Result(true, text, provider, model, failover, "", "");
+        }
+
+        public static Result success(String text, String provider, String model, boolean failover, String openUrl) {
+            return new Result(true, text, provider, model, failover, "", openUrl);
         }
 
         public static Result failure(String provider, String error, boolean failover) {
-            return new Result(false, "", provider, "", failover, error == null ? "Request failed." : error);
+            return new Result(false, "", provider, "", failover, error == null ? "Request failed." : error, "");
         }
 
         public JSONObject toJson() {
@@ -84,6 +100,9 @@ public class ConversationProviderRouter {
                 obj.put("model", model);
                 obj.put("failover", failover);
                 obj.put("error", error);
+                if (!openUrl.isEmpty()) {
+                    obj.put("open_url", openUrl);
+                }
             } catch (Exception ignored) {
             }
             return obj;
@@ -180,12 +199,21 @@ public class ConversationProviderRouter {
 
         if (KyrosPrefs.MODE_MANUAL.equalsIgnoreCase(mode)) {
             if (PROVIDER_ONLINE.equals(manualProvider)) {
+                if (TextUtils.isEmpty(KyrosPrefs.getGeminiApiKey(appContext).trim())) {
+                    Result backend = askKyrosBackend(prompt, false);
+                    if (backend.ok) {
+                        return backend;
+                    }
+                }
                 return askGemini(prompt, history, false);
             }
             return askOffline(prompt, history, false);
         }
 
-        // Automatic failover: Gemini online first (when key + network exist), then offline endpoint.
+        // Automatic failover:
+        // 1) Native Gemini if a key + network exist directly in KyrosPrefs
+        // 2) Loopback Termux KYROS backend (SecretStore Gemini + Needle 3 + SQLite history sync)
+        // 3) Direct local llama.cpp offline endpoint (:8080)
         List<String> errors = new ArrayList<>();
         boolean attemptedOnline = false;
         boolean failover = false;
@@ -199,28 +227,39 @@ public class ConversationProviderRouter {
             }
             errors.add("online: " + online.error);
             failover = true;
-        } else {
-            errors.add("online: Gemini API key or network unavailable");
         }
+
+        Result backend = askKyrosBackend(prompt, failover);
+        if (backend.ok) {
+            return backend;
+        }
+        errors.add("backend: " + backend.error);
 
         Result offline = askOffline(prompt, history, failover || attemptedOnline);
         if (offline.ok) {
             return offline;
         }
         errors.add("offline: " + offline.error);
-
-        // Keep the loopback Termux stack as a final safe fallback in automatic mode.
-        Result backend = askKyrosBackend(prompt, true);
-        if (backend.ok) {
-            return backend;
-        }
-        errors.add("backend: " + backend.error);
         return Result.failure("", TextUtils.join(" | ", errors), true);
     }
 
     private String normalizeProvider(String provider) {
         return KyrosPrefs.PROVIDER_OFFLINE.equalsIgnoreCase(provider)
                 ? PROVIDER_OFFLINE : PROVIDER_ONLINE;
+    }
+
+    private boolean isDeprecatedGeminiModel(String model) {
+        if (model == null) return true;
+        String m = model.trim().toLowerCase();
+        return m.isEmpty()
+                || m.equals("gemini-2.5-flash")
+                || m.equals("gemini-2.5-flash-lite")
+                || m.equals("gemini-2.0-flash")
+                || m.equals("gemini-3.8-flash")
+                || m.equals("gemini-3.6-flash")
+                || m.equals("gemini-3.7-flash")
+                || m.equals("gemini-4-argon")
+                || m.equals("gemini-4-hydrogen");
     }
 
     private Result askGemini(String prompt, List<Message> history, boolean failover) {
@@ -231,7 +270,32 @@ public class ConversationProviderRouter {
         if (!hasNetwork()) {
             return Result.failure(PROVIDER_GEMINI, "No network connection.", failover);
         }
-        String model = KyrosPrefs.getGeminiModel(appContext);
+        List<String> candidatesToTry = new ArrayList<>();
+        String selected = KyrosPrefs.getGeminiModel(appContext);
+        if (!isDeprecatedGeminiModel(selected)) {
+            candidatesToTry.add(selected);
+        }
+        for (String fb : GEMINI_FAILOVER_MODELS) {
+            if (!candidatesToTry.contains(fb)) {
+                candidatesToTry.add(fb);
+            }
+        }
+        Result lastFail = Result.failure(PROVIDER_GEMINI, "Gemini request failed.", failover);
+        for (String model : candidatesToTry) {
+            lastFail = askGeminiSingle(apiKey, model, prompt, history, failover);
+            if (lastFail.ok) {
+                return lastFail;
+            }
+            if (!lastFail.error.startsWith("HTTP 404")
+                    && !lastFail.error.startsWith("HTTP 429")
+                    && !lastFail.error.startsWith("HTTP 503")) {
+                break;
+            }
+        }
+        return lastFail;
+    }
+
+    private Result askGeminiSingle(String apiKey, String model, String prompt, List<Message> history, boolean failover) {
         String url = geminiUrl(model);
         String failModel = model;
         try {
@@ -380,15 +444,16 @@ public class ConversationProviderRouter {
 
     private Result askKyrosBackend(String prompt, boolean failover) {
         String base = KyrosPrefs.getBackendUrl(appContext).replaceAll("/+$", "");
+        boolean voiceTriggered = WakeReceiver.SOURCE_OPENWAKEWORD.equals(KyrosRuntime.getLastWakeSource());
         try {
             JSONObject payload = new JSONObject();
             payload.put("message", prompt);
-            payload.put("source", "text");
-            payload.put("tts", false);
+            payload.put("source", voiceTriggered ? "voice" : "text");
+            payload.put("tts", voiceTriggered);
             Map<String, String> headers = new HashMap<>();
             headers.put("Origin", base);
             KyrosHttp.Response response = KyrosHttp.postJson(
-                    base + "/api/hud/ask", payload, headers, 4000, 40000);
+                    base + "/api/hud/ask", payload, headers, 4000, 45000);
             JSONObject obj = response.json();
             String reply = obj.optString("kyros", "").trim();
             boolean ok = obj.optBoolean("ok", response.ok);
@@ -399,7 +464,12 @@ public class ConversationProviderRouter {
                 }
                 return Result.failure(PROVIDER_BACKEND, err, failover);
             }
-            return Result.success(reply, PROVIDER_BACKEND, obj.optString("model", "lfm2.5-230m"), failover);
+            return Result.success(
+                    reply,
+                    PROVIDER_BACKEND,
+                    obj.optString("model", "gemini-3.5-flash-lite"),
+                    failover,
+                    obj.optString("open_url", ""));
         } catch (Exception exc) {
             return Result.failure(PROVIDER_BACKEND,
                     exc.getMessage() == null ? exc.getClass().getSimpleName() : exc.getMessage(), failover);

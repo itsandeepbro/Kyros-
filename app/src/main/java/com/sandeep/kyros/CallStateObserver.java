@@ -14,7 +14,8 @@ import android.telephony.TelephonyManager;
 
 /**
  * Observes ringing/active calls using TelephonyManager call-state callbacks and
- * AudioManager mode polling (MODE_IN_CALL / MODE_RINGTONE / MODE_IN_COMMUNICATION).
+ * AudioManager mode polling (MODE_IN_CALL / MODE_RINGTONE only; MODE_IN_COMMUNICATION
+ * is intentionally ignored so WebView/audio apps do not mute shake or wake).
  */
 public class CallStateObserver {
     public interface Listener {
@@ -133,8 +134,7 @@ public class CallStateObserver {
             try {
                 int mode = audioManager.getMode();
                 if (mode == AudioManager.MODE_IN_CALL
-                        || mode == AudioManager.MODE_RINGTONE
-                        || mode == AudioManager.MODE_IN_COMMUNICATION) {
+                        || mode == AudioManager.MODE_RINGTONE) {
                     inCall = true;
                 }
             } catch (Exception ignored) {

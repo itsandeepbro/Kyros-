@@ -25,7 +25,7 @@ public final class KyrosPrefs {
     public static final String MODE_MANUAL = "manual";
     public static final String PROVIDER_ONLINE = "online";
     public static final String PROVIDER_OFFLINE = "offline";
-    public static final String DEFAULT_GEMINI_MODEL = "gemini-2.5-flash";
+    public static final String DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite";
     public static final String DEFAULT_GEMINI_ENDPOINT = "https://generativelanguage.googleapis.com/v1beta/models/";
     public static final String DEFAULT_OFFLINE_ENDPOINT = "http://127.0.0.1:8080/v1/chat/completions";
     public static final String DEFAULT_OFFLINE_MODEL = "lfm2.5-230m";

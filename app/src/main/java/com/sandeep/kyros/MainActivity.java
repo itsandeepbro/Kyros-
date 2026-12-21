@@ -340,7 +340,7 @@ public class MainActivity extends AppCompatActivity {
                 } else {
                     Intent i = new Intent(MainActivity.this, KyrosPopupActivity.class);
                     i.putExtra("wake", true);
-                    i.putExtra("mode", "mini");
+                    i.putExtra("mode", "small");
                     startActivity(i);
                 }
             });
