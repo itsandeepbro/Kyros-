@@ -2,6 +2,7 @@ package com.sandeep.kyros;
 
 import android.accessibilityservice.AccessibilityService;
 import android.accessibilityservice.GestureDescription;
+import android.content.Intent;
 import android.graphics.Path;
 import android.graphics.Rect;
 import android.os.Build;
@@ -229,6 +230,9 @@ public class KyrosAccessibilityService extends AccessibilityService {
             case "read_nodes":
                 readNodes(callback);
                 break;
+            case "openApp":
+                openApp(target.isEmpty() ? value : target, callback);
+                break;
             case "game_macro":
                 JSONArray steps = act.optJSONArray("steps");
                 runGameMacro(steps, callback);
@@ -236,6 +240,26 @@ public class KyrosAccessibilityService extends AccessibilityService {
             default:
                 postActionResult(id, ActionResult.fail("Unsupported accessibility action: " + action));
                 break;
+        }
+    }
+
+    private void openApp(String target, ActionCallback callback) {
+        String pkg = target == null ? "" : target.trim();
+        if (pkg.isEmpty()) {
+            finish(callback, ActionResult.fail("openApp requires a target package name."));
+            return;
+        }
+        try {
+            Intent launch = getPackageManager().getLaunchIntentForPackage(pkg);
+            if (launch == null) {
+                finish(callback, ActionResult.fail("No launchable app found for package: " + pkg));
+                return;
+            }
+            launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            startActivity(launch);
+            finish(callback, ActionResult.ok("Opened " + pkg));
+        } catch (Exception exc) {
+            finish(callback, ActionResult.fail("openApp failed: " + exc.getMessage()));
         }
     }
 

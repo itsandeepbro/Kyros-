@@ -1,7 +1,7 @@
 package com.sandeep.kyros;
 
 import android.annotation.TargetApi;
-import android.app.ActivityManager;
+import android.app.AppOpsManager;
 import android.app.NotificationManager;
 import android.app.usage.UsageEvents;
 import android.app.usage.UsageStatsManager;
@@ -12,14 +12,12 @@ import android.media.MediaRecorder;
 import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
-import android.provider.Settings;
 
 import org.json.JSONObject;
 
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.Executor;
 
 /**
  * Native presence guard observer: detects phone calls (MODE_IN_CALL / MODE_RINGTONE only,
@@ -76,7 +74,6 @@ public class ActivityGuardObserver {
     private final Context context;
     private final Listener listener;
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
-    private final Executor mainExecutor = command -> mainHandler.post(command);
 
     private AudioManager audioManager;
     private NotificationManager notificationManager;
@@ -137,7 +134,7 @@ public class ActivityGuardObserver {
                 }
             };
             recordingCallback = callback;
-            audioManager.registerAudioRecordingCallback(mainExecutor, callback);
+            audioManager.registerAudioRecordingCallback(callback, mainHandler);
         } catch (Exception ignored) {
         }
     }
@@ -220,15 +217,21 @@ public class ActivityGuardObserver {
 
     private boolean hasUsageStatsPermission() {
         try {
-            String enabled = Settings.Secure.getString(
-                    context.getContentResolver(), Settings.Secure.ENABLED_USAGE_STATS);
-            if ("1".equals(enabled)) {
-                return true;
+            AppOpsManager appOps = (AppOpsManager) context.getSystemService(Context.APP_OPS_SERVICE);
+            if (appOps == null) {
+                return false;
             }
-            return android.app.AppOpsManager.MODE_ALLOWED == ((android.app.AppOpsManager)
-                    context.getSystemService(Context.APP_OPS_SERVICE))
-                    .checkOpNoThrow(android.app.AppOpsManager.OPSTR_GET_USAGE_STATS,
-                            android.os.Process.myUid(), context.getPackageName());
+            int mode;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                mode = appOps.unsafeCheckOpNoThrow(
+                        AppOpsManager.OPSTR_GET_USAGE_STATS,
+                        android.os.Process.myUid(), context.getPackageName());
+            } else {
+                mode = appOps.checkOpNoThrow(
+                        AppOpsManager.OPSTR_GET_USAGE_STATS,
+                        android.os.Process.myUid(), context.getPackageName());
+            }
+            return mode == AppOpsManager.MODE_ALLOWED;
         } catch (Exception ignored) {
             return false;
         }
