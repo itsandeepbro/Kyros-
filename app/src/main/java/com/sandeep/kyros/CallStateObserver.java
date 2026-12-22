@@ -34,6 +34,7 @@ public class CallStateObserver {
     private PhoneStateListener phoneStateListener;
     private boolean started = false;
     private Boolean lastReported = null;
+    private ActivityGuardObserver activityGuardObserver;
 
     private final Runnable pollRunnable = new Runnable() {
         @Override
@@ -49,6 +50,14 @@ public class CallStateObserver {
     public CallStateObserver(Context context, Listener listener) {
         this.context = context.getApplicationContext();
         this.listener = listener;
+    }
+
+    /** Wire the presence guard so telephony transitions update call guard state directly. */
+    public void setActivityGuardObserver(ActivityGuardObserver observer) {
+        activityGuardObserver = observer;
+        if (observer != null) {
+            observer.updateCallState(isInCall());
+        }
     }
 
     public void start() {
@@ -142,6 +151,9 @@ public class CallStateObserver {
         }
         if (lastReported == null || lastReported != inCall) {
             lastReported = inCall;
+            if (activityGuardObserver != null) {
+                activityGuardObserver.updateCallState(inCall);
+            }
             if (listener != null) {
                 listener.onCallStateChanged(inCall);
             }

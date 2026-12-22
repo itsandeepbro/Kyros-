@@ -10,6 +10,10 @@ public final class KyrosRuntime {
     }
 
     private static volatile boolean callActive = false;
+    private static volatile boolean micRecording = false;
+    private static volatile boolean screenRecording = false;
+    private static volatile boolean dnd = false;
+    private static volatile boolean fullscreenGaming = false;
     private static volatile boolean abortRequested = false;
     private static volatile String lastWakeSource = "";
     private static volatile OrbState orbState = OrbState.IDLE;
@@ -24,6 +28,35 @@ public final class KyrosRuntime {
 
     public static void setCallActive(boolean active) {
         callActive = active;
+    }
+
+    public static boolean isMicRecording() {
+        return micRecording;
+    }
+
+    public static boolean isScreenRecording() {
+        return screenRecording;
+    }
+
+    public static boolean isDnd() {
+        return dnd;
+    }
+
+    public static boolean isFullscreenGaming() {
+        return fullscreenGaming;
+    }
+
+    public static boolean isPresenceGuardActive() {
+        return callActive || micRecording || screenRecording || dnd || fullscreenGaming;
+    }
+
+    public static void updateActivityGuard(boolean call, boolean mic, boolean screen,
+                                           boolean doNotDisturb, boolean gaming) {
+        callActive = call;
+        micRecording = mic;
+        screenRecording = screen;
+        dnd = doNotDisturb;
+        fullscreenGaming = gaming;
     }
 
     public static void requestAbort() {

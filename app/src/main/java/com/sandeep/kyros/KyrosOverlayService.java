@@ -93,6 +93,7 @@ public class KyrosOverlayService extends Service {
 
     private ShakeDetector shakeDetector;
     private CallStateObserver callStateObserver;
+    private ActivityGuardObserver activityGuardObserver;
     private NeedleToolRouter toolRouter;
     private ConversationProviderRouter providerRouter;
     private KyrosRuntime.OrbStateListener orbStateListener;
@@ -129,6 +130,10 @@ public class KyrosOverlayService extends Service {
         shakeDetector.start();
         callStateObserver = new CallStateObserver(this,
                 inCall -> mainHandler.post(() -> onCallStateChanged(inCall)));
+        activityGuardObserver = new ActivityGuardObserver(this,
+                snapshot -> mainHandler.post(() -> onActivityGuardChanged(snapshot)));
+        activityGuardObserver.start();
+        callStateObserver.setActivityGuardObserver(activityGuardObserver);
         callStateObserver.start();
 
         if (Settings.canDrawOverlays(this)) {
@@ -777,6 +782,23 @@ public class KyrosOverlayService extends Service {
         showWakePopup(WakeReceiver.SOURCE_SHAKE, "mini");
     }
 
+    private void onActivityGuardChanged(ActivityGuardObserver.GuardSnapshot snapshot) {
+        boolean wasCall = KyrosRuntime.isCallActive();
+        KyrosRuntime.updateActivityGuard(
+                snapshot.callActive,
+                snapshot.micRecording,
+                snapshot.screenRecording,
+                snapshot.dnd,
+                snapshot.fullscreenGaming);
+        if (snapshot.callActive != wasCall) {
+            onCallStateChanged(snapshot.callActive);
+        }
+        if (!snapshot.shouldSpeak && webView != null) {
+            webView.evaluateJavascript(
+                    "window.KyrosBargeIn && window.KyrosBargeIn('presence_guard');", null);
+        }
+    }
+
     private void onCallStateChanged(boolean inCall) {
         KyrosRuntime.setCallActive(inCall);
         if (inCall) {
@@ -1095,6 +1117,9 @@ public class KyrosOverlayService extends Service {
         }
         if (callStateObserver != null) {
             callStateObserver.stop();
+        }
+        if (activityGuardObserver != null) {
+            activityGuardObserver.stop();
         }
         if (orbStateListener != null) {
             KyrosRuntime.removeOrbStateListener(orbStateListener);
