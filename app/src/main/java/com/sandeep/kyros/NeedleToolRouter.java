@@ -164,6 +164,26 @@ public class NeedleToolRouter {
     private PendingConfirmation pendingConfirmation;
 
     private static final Map<String, String> APP_HINTS = new HashMap<>();
+    private static final java.util.regex.Pattern SCREEN_CONTEXT_PATTERN = java.util.regex.Pattern.compile(
+            "\\b(?:(?:on|from)\\s+(?:the\\s+|my\\s+|this\\s+)?screen|"
+                    + "this\\s+(?:chat|conversation|page|screen)|current\\s+(?:chat|conversation|page|screen)|"
+                    + "read\\s+(?:my|the|this)?\\s*(?:screen|chat|conversation)|"
+                    + "(?:read|summarize|summarise|explain|translate|extract|capture|copy|save|dump)\\b.*?"
+                    + "\\b(?:chatgpt|claude|gemini)(?:\\s+(?:chat|conversation|response|answer|screen))?|"
+                    + "gemini\\s+chat|screen\\s+(?:text|content|nodes)|"
+                    + "what(?:'s|\\s+is)\\s+on\\s+(?:my\\s+|the\\s+)?screen|visible\\s+on\\s+screen|"
+                    + "(?:summarize|summarise|explain|translate|extract|capture|use|copy|save|turn|convert|rebuild|recreate)"
+                    + "\\s+(?:my\\s+|the\\s+|this\\s+)?screen|"
+                    + "(?:type|write|save|copy|put|store|dump|add)\\s+"
+                    + "(?:(?:this|that|it|all|everything)(?:\\s+(?:screen|chat|conversation|page|text|content))?|"
+                    + "all\\s+of\\s+(?:it|this|that)|"
+                    + "everything\\s+(?:from|on)\\s+(?:the\\s+|my\\s+)?screen|"
+                    + "(?:the|my|this|current)\\s+(?:whole\\s+)?(?:screen|chat|conversation|page|text|content|answer|response|reply|summary)(?:\\s+(?:text|content))?|"
+                    + "what(?:'s|\\s+is)\\s+on\\s+(?:my\\s+|the\\s+)?screen)\\s+"
+                    + "(?:into|in|to|inside)\\s+(?:a\\s+|the\\s+)?(?:(?:new|quick)\\s+)?(?:notepad|notes?|note\\s+app|keep)\\b|"
+                    + "(?:make|create|save|take|write)\\s+(?:a\\s+|some\\s+)?notes?\\s+(?:from|of|out\\s+of)\\s+"
+                    + "(?:this\\s+|the\\s+|my\\s+|current\\s+)?(?:screen|chat|page|conversation))\\b",
+            java.util.regex.Pattern.CASE_INSENSITIVE);
 
     static {
         APP_HINTS.put("youtube", "com.google.android.youtube");
@@ -172,6 +192,8 @@ public class NeedleToolRouter {
         APP_HINTS.put("whatsapp business", "com.whatsapp.w4b");
         APP_HINTS.put("chrome", "com.android.chrome");
         APP_HINTS.put("browser", "com.android.chrome");
+        APP_HINTS.put("google", "com.android.chrome");
+        APP_HINTS.put("google chrome", "com.android.chrome");
         APP_HINTS.put("camera", "com.android.camera");
         APP_HINTS.put("settings", "com.android.settings");
         APP_HINTS.put("calculator", "com.google.android.calculator");
@@ -228,6 +250,21 @@ public class NeedleToolRouter {
         return pendingConfirmation == null ? new JSONObject() : pendingConfirmation.toJson();
     }
 
+    /** True when the prompt needs live Android screen text or screen-aware AI reasoning. */
+    public static boolean needsScreenContext(String instruction) {
+        if (instruction == null || instruction.trim().isEmpty()) {
+            return false;
+        }
+        return SCREEN_CONTEXT_PATTERN.matcher(stripWakeStatic(instruction.trim())).find();
+    }
+
+    private static String stripWakeStatic(String raw) {
+        if (raw == null) {
+            return "";
+        }
+        return raw.replaceFirst("(?i)^(?:hey\\s+kyros|kyros|please|can\\s+you|could\\s+you)\\s+", "").trim();
+    }
+
     /** True when the instruction is a device/UI automation request that Needle should handle. */
     public boolean matchesDeviceAction(String instruction) {
         if (instruction == null || instruction.trim().isEmpty()) {
@@ -237,34 +274,103 @@ public class NeedleToolRouter {
         if (clean.isEmpty()) {
             return false;
         }
+        // Screen-reading / ChatGPT-summarizing prompts go to the backend HUD/chat route so
+        // live Accessibility nodes can be injected into the LLM prompt.
+        if (needsScreenContext(clean)) {
+            return false;
+        }
         if (!parseDeterministicCalls(clean).isEmpty()) {
             return true;
         }
-        return looksLikeAutomation(clean);
+        if (looksLikeAutomation(clean)) {
+            return true;
+        }
+        return isCompoundAutomation(clean);
+    }
+
+    private boolean isCompoundAutomation(String clean) {
+        if (clean == null || clean.isEmpty()) {
+            return false;
+        }
+        if (!java.util.regex.Pattern.compile("\\s+(?:and\\s+then|then|and)\\s+", java.util.regex.Pattern.CASE_INSENSITIVE)
+                .matcher(clean).find()) {
+            return false;
+        }
+        String[] parts = clean.split("(?i)\\s+(?:and\\s+then|then|and)\\s+");
+        if (parts.length < 2 || parts.length > 4) {
+            return false;
+        }
+        for (String part : parts) {
+            String clause = part == null ? "" : part.trim();
+            if (clause.isEmpty()) {
+                return false;
+            }
+            if (parseDeterministicCalls(clause).isEmpty() && !looksLikeAutomation(clause)) {
+                return false;
+            }
+        }
+        return true;
     }
 
     /**
      * Broad but conservative automation classifier. It deliberately excludes general
-     * questions so ordinary chat still reaches the hybrid LLM router.
+     * questions and creative writing so ordinary chat still reaches the hybrid LLM router.
      */
     private boolean looksLikeAutomation(String raw) {
         String clean = stripWakePrefix(raw).toLowerCase(Locale.ROOT);
         if (clean.isEmpty()) {
             return false;
         }
-        return clean.matches("^(?:turn|switch)\\s+(?:on|off)\\b.*\\b(?:flashlight|torch|wifi|wi-fi|bluetooth|airplane|dnd|do not disturb)\\b.*$")
-                || clean.matches("^(?:set|change|adjust|increase|decrease|mute|unmute|dim|brighten|maximize|minimize)\\b.*\\b(?:brightness|volume|sound|audio)\\b.*$")
+        return clean.matches("^(?:turn|switch)\\s+(?:on|off)\\s+(?:the\\s+)?(?:flashlight|torch)\\b.*$")
+                || clean.matches("^(?:turn|switch)\\s+(?:the\\s+)?(?:flashlight|torch)\\s+(?:on|off)\\b.*$")
+                || clean.matches("^(?:flashlight|torch)\\s+(?:on|off)$")
+                || clean.matches("^(?:turn\\s+)?(?:on|off)\\s+(?:the\\s+)?(?:flashlight|torch)$")
+                || clean.matches("^(?:turn|switch)\\s+(?:on|off)\\s+(?:wifi|wi-fi|bluetooth|airplane|dnd|do not disturb)\\b.*$")
+                || clean.matches("^(?:set|change|adjust|increase|decrease|maximize|minimize|turn)\\s+(?:the\\s+)?(?:screen\\s+)?brightness\\b.*$")
+                || clean.matches("^brightness\\s+(?:to\\s+)?\\S+.*$")
+                || clean.matches("^(?:dim|brighten)\\s+(?:the\\s+)?screen$")
+                || clean.matches("^(?:set|change|adjust|increase|decrease|raise|lower|turn|make)\\s+(?:the\\s+)?(?:media\\s+|music\\s+)?(?:volume|sound|audio)\\b.*$")
+                || clean.matches("^(?:mute|unmute)(?:\\s+(?:the\\s+)?(?:media\\s+|music\\s+)?(?:volume|sound|audio))?$")
+                || clean.matches("^(?:volume|sound)\\s+(?:up|down)$")
+                || clean.matches("^(?:turn\\s+)?(?:the\\s+)?(?:volume|sound)\\s+(?:up|down)$")
+                || clean.matches("^(?:louder|quieter)$")
                 || clean.matches("^(?:vibrate|buzz)\\b.*$")
-                || clean.matches("^(?:check|show|get|read|tell\\s+me|what(?:'s|\\s+is))\\b.*\\b(?:battery|charging|sensors?|accelerometer|gyroscope|magnetometer|clipboard|location|gps|notifications?|sms|texts?|messages?)\\b.*$")
+                || clean.matches("^(?:check|show|get|read|tell\\s+me|how\\s+much|what(?:'s|\\s+is))\\b.*\\b(?:battery|charging|sensors?|accelerometer|gyroscope|magnetometer|clipboard|location|gps|notifications?|sms|texts?|messages?)\\b.*$")
+                || clean.matches("^battery(?:\\s+(?:status|level|percentage))?$")
+                || clean.matches("^(?:check\\s+)?(?:battery|charging)\\s+status$")
+                || clean.matches("^where\\s+am\\s+i$")
                 || clean.matches("^(?:take|capture|snap)\\s+(?:a\\s+)?(?:photo|picture|pic|selfie)\\b.*$")
                 || clean.matches("^(?:read|check|show|get|list)\\s+(?:my\\s+)?(?:recent\\s+)?(?:sms|texts?|messages?)\\b.*$")
-                || clean.matches("^(?:search|find|look\\s*up|play|watch)\\s+.+\\s+(?:on|in)\\s+\\S+.*$")
-                || clean.matches("^(?:navigate|directions)\\s+to\\b.*$")
-                || clean.matches("^(?:go\\s+home|go\\s+back|recent\\s+apps|take\\s+(?:a\\s+)?screenshot|lock\\s+(?:the\\s+)?screen|read\\s+(?:the\\s+)?screen|press\\s+(?:home|back))\\b.*$")
-                || clean.matches("^(?:tap|click|press|swipe|scroll|type|write|subscribe)\\b.*$")
-                || clean.matches("^(?:save|add|store)\\s+(?:a\\s+)?(?:new\\s+)?(?:contact|number)\\b.*$")
+                || clean.matches("^(?:send\\s+)?(?:an?\\s+)?(?:sms|text)\\s+.+(?:\\s+(?:saying|that)\\s+|\\s*:\\s*).+$")
                 || clean.matches("^(?:send|text)\\s+.*\\b(?:sms|message|whatsapp)\\b.*$")
-                || clean.matches("^(?:open|launch|start)\\s+.+\\b(?:and|then)\\s+(?:search|play|find|watch)\\b.*$");
+                || clean.matches("^(?:search|find|look\\s*up|play|watch)\\s+.+\\s+(?:on|in)\\s+\\S+.*$")
+                || clean.matches("^(?:search\\s+google\\s+for|search\\s+(?:the\\s+)?web\\s+for)\\s+.+$")
+                || clean.matches("^(?:google|browse|visit)\\s+.+$")
+                || clean.matches("^(?:navigate|directions)\\s+to\\b.*$")
+                || clean.matches("^(?:go\\s+home|go\\s+back|recent\\s+apps|open\\s+recent\\s+apps|take\\s+(?:a\\s+)?screenshot|screenshot|lock\\s+(?:the\\s+)?screen|press\\s+(?:home|back))\\b.*$")
+                || clean.matches("^(?:read\\s+(?:the\\s+)?(?:screen|nodes|ui|hierarchy))$")
+                || clean.matches("^(?:tap|click|press)\\b.*$")
+                || clean.matches("^(?:swipe)\\b.*$")
+                || clean.matches("^(?:scroll|swipe)(?:\\s+(?:the|my))?(?:\\s+screen)?\\s+(?:down|up|left|right)$")
+                || clean.matches("^(?:type|write|append|enter)\\s+.+\\s+(?:in|into)\\s+[a-z0-9 ._:-]+$")
+                || clean.matches("^subscribe\\b.*$")
+                || clean.matches("^(?:find|locate|scroll\\s+to)\\s+.+\\s+and\\s+(?:tap|click|press)\\b.*$")
+                || clean.matches("^(?:save|add|store)\\s+(?:a\\s+)?(?:new\\s+)?(?:contact|number)\\b.*$")
+                || clean.matches("^(?:find|search|show|list|get)\\s+(?:my\\s+)?contacts?\\b.*$")
+                || clean.matches("^contacts$")
+                || clean.matches("^(?:send|text)\\s+.*\\b(?:sms|message|whatsapp)\\b.*$")
+                || clean.matches("^(?:whatsapp|wa)\\b.*$")
+                || clean.matches("^(?:message|text)\\s+.+\\b(?:on|via)\\s+(?:whatsapp|wa)\\b.*$")
+                || clean.matches("^(?:call|dial|ring)\\s+.+\\s+on\\s+(?:whatsapp|wa)$")
+                || clean.matches("^(?:video|voice)\\s+call\\s+(?:to\\s+)?.*\\s+on\\s+(?:whatsapp|wa)$")
+                || clean.matches("^(?:place|make)\\s+(?:a\\s+)?(?:phone\\s+)?call\\b.*$")
+                || clean.matches("^(?:call|dial|ring)\\s+(?!me\\b|back\\b|it\\b|this\\b|that\\b)(?:to\\s+)?[a-z0-9+][a-z0-9+ ._'-]{0,40}$")
+                || clean.matches("^(?:set|start|create|stop|cancel)\\s+(?:a\\s+|an\\s+|the\\s+)?timer\\b.*$")
+                || clean.matches("^\\d+\\s*(?:secs?|seconds?|mins?|minutes?|hrs?|hours?)\\s+timer\\b.*$")
+                || clean.matches("^timer\\s+for\\s+.+$")
+                || clean.matches("^(?:game\\s+macro|macro)\\s+.+$")
+                || clean.matches("^(?:open|launch|start)\\s+.+\\b(?:and|then)\\s+(?:search|play|find|watch)\\b.*$")
+                || clean.matches("^(?:open|launch|start)\\s+.+\\s+and\\s+.+$");
     }
 
     private String stripWakePrefix(String raw) {
@@ -592,34 +698,75 @@ public class NeedleToolRouter {
         });
     }
 
+    private boolean mentionsWhatsApp(String text) {
+        return text != null && java.util.regex.Pattern.compile("(?i)\\b(?:whatsapp|wa)\\b")
+                .matcher(text).find();
+    }
+
     private List<ToolCall> parseDeterministicCalls(String raw) {
         List<ToolCall> out = new ArrayList<>();
-        String clean = raw.trim();
-        String lower = clean.toLowerCase(Locale.ROOT);
+        String clean = raw == null ? "" : raw.trim();
         clean = clean.replaceFirst("(?i)^(?:hey\\s+kyros|kyros|please|can\\s+you|could\\s+you)\\s+", "").trim();
-        lower = clean.toLowerCase(Locale.ROOT);
+        if (clean.isEmpty()) {
+            return out;
+        }
+
+        // Compound native-only sequences ("open youtube and open whatsapp", "scroll down then read nodes").
+        // Mixed native+backend or backend-only compounds fall through and route via :8085.
+        String[] compoundParts = clean.split("(?i)\\s+(?:and\\s+then|then|and)\\s+");
+        if (compoundParts.length >= 2 && compoundParts.length <= 4) {
+            boolean allNative = true;
+            List<ToolCall> combined = new ArrayList<>();
+            for (String part : compoundParts) {
+                String clause = part == null ? "" : part.trim();
+                if (clause.isEmpty()) {
+                    allNative = false;
+                    break;
+                }
+                List<ToolCall> one = parseDeterministicCalls(clause);
+                if (one.isEmpty()) {
+                    allNative = false;
+                    break;
+                }
+                combined.addAll(one);
+            }
+            if (allNative && !combined.isEmpty()) {
+                return combined;
+            }
+        }
 
         try {
             java.util.regex.Matcher m;
 
-            m = java.util.regex.Pattern.compile(
-                    "^(?:send\\s+)?whatsapp\\s+(?:message\\s+)?(?:to\\s+)?(.+?)(?:\\s+(?:saying|that|message)\\s+|\\s*:\\s*)(.+)$",
-                    java.util.regex.Pattern.CASE_INSENSITIVE).matcher(clean);
-            if (m.matches()) {
-                String target = stripOnWhatsApp(m.group(1));
-                out.add(new ToolCall(TOOL_WHATSAPP_MESSAGE,
-                        new JSONObject().put("target", target).put("text", m.group(2).trim())));
-                return out;
-            }
+            if (mentionsWhatsApp(clean)) {
+                m = java.util.regex.Pattern.compile(
+                        "^(?:send\\s+)?whatsapp\\s+(?:message\\s+)?(?:to\\s+)?(.+?)(?:\\s+(?:saying|that|message)\\s+|\\s*:\\s*)(.+)$",
+                        java.util.regex.Pattern.CASE_INSENSITIVE).matcher(clean);
+                if (m.matches()) {
+                    String target = stripOnWhatsApp(m.group(1));
+                    out.add(new ToolCall(TOOL_WHATSAPP_MESSAGE,
+                            new JSONObject().put("target", target).put("text", m.group(2).trim())));
+                    return out;
+                }
 
-            m = java.util.regex.Pattern.compile(
-                    "^(?:send\\s+)?(?:a\\s+)?(?:whatsapp\\s+)?(?:message|text)\\s+(?:to\\s+)?(.+?)(?:\\s+(?:saying|that)\\s+|\\s*:\\s*)(.+)$",
-                    java.util.regex.Pattern.CASE_INSENSITIVE).matcher(clean);
-            if (m.matches()) {
-                out.add(new ToolCall(TOOL_WHATSAPP_MESSAGE,
-                        new JSONObject().put("target", stripOnWhatsApp(m.group(1)))
-                                .put("text", m.group(2).trim())));
-                return out;
+                m = java.util.regex.Pattern.compile(
+                        "^(?:send\\s+)?(?:a\\s+)?(?:whatsapp\\s+)?(?:message|text)\\s+(?:to\\s+)?(.+?)(?:\\s+(?:saying|that)\\s+|\\s*:\\s*)(.+)$",
+                        java.util.regex.Pattern.CASE_INSENSITIVE).matcher(clean);
+                if (m.matches()) {
+                    out.add(new ToolCall(TOOL_WHATSAPP_MESSAGE,
+                            new JSONObject().put("target", stripOnWhatsApp(m.group(1)))
+                                    .put("text", m.group(2).trim())));
+                    return out;
+                }
+
+                m = java.util.regex.Pattern.compile(
+                        "^(?:send\\s+)?(?:whatsapp\\s+)?(?:message\\s+)?(?:to\\s+)?(.+?)\\s+on\\s+(?:whatsapp|wa)$",
+                        java.util.regex.Pattern.CASE_INSENSITIVE).matcher(clean);
+                if (m.matches()) {
+                    out.add(new ToolCall(TOOL_WHATSAPP_MESSAGE,
+                            new JSONObject().put("target", m.group(1).trim()).put("text", "")));
+                    return out;
+                }
             }
 
             m = java.util.regex.Pattern.compile(
@@ -651,7 +798,7 @@ public class NeedleToolRouter {
                 return out;
             }
 
-            m = java.util.regex.Pattern.compile("^dial\\s+(.+)$",
+            m = java.util.regex.Pattern.compile("^(?:dial|ring)\\s+(.+)$",
                     java.util.regex.Pattern.CASE_INSENSITIVE).matcher(clean);
             if (m.matches()) {
                 out.add(new ToolCall(TOOL_DIAL_CONTACT,
@@ -702,7 +849,8 @@ public class NeedleToolRouter {
                 return out;
             }
 
-            m = java.util.regex.Pattern.compile("^scroll\\s+(down|up|left|right)$",
+            m = java.util.regex.Pattern.compile(
+                    "^(?:scroll|swipe)(?:\\s+(?:the|my))?(?:\\s+screen)?\\s+(down|up|left|right)$",
                     java.util.regex.Pattern.CASE_INSENSITIVE).matcher(clean);
             if (m.matches()) {
                 out.add(new ToolCall(TOOL_SCROLL,
@@ -711,7 +859,7 @@ public class NeedleToolRouter {
             }
 
             m = java.util.regex.Pattern.compile(
-                    "^(?:read|dump|show)\\s+(?:the\\s+)?(?:screen|nodes|ui|hierarchy)$",
+                    "^(?:read|dump|show)\\s+(?:the\\s+)?(?:screen(?:\\s+(?:text|nodes))?|nodes|ui(?:\\s+hierarchy)?|hierarchy)$",
                     java.util.regex.Pattern.CASE_INSENSITIVE).matcher(clean);
             if (m.matches()) {
                 out.add(new ToolCall(TOOL_READ_NODES, new JSONObject()));
@@ -729,7 +877,7 @@ public class NeedleToolRouter {
             }
 
             m = java.util.regex.Pattern.compile(
-                    "^(?:open|launch|start)\\s+(?:the\\s+)?([a-z0-9 ._:-]+?)\\s+(?:app\\s+)?(?:and\\s+(?:then\\s+)?)?(?:search|find|look\\s*up|play|watch)\\s+(.+)$",
+                    "^(?:open|launch|start)\\s+(?:the\\s+|an?\\s+)?(?:app\\s+)?([a-z0-9 ._:-]+?)\\s+(?:app\\s+)?(?:and\\s+(?:then\\s+)?)?(?:search|find|look\\s*up|play|watch)\\s+(.+)$",
                     java.util.regex.Pattern.CASE_INSENSITIVE).matcher(clean);
             if (m.matches()) {
                 out.add(new ToolCall(TOOL_OPEN_APP, new JSONObject()
@@ -749,13 +897,45 @@ public class NeedleToolRouter {
             }
 
             m = java.util.regex.Pattern.compile(
-                    "^(?:open|launch|start)\\s+(?:the\\s+)?(.+?)(?:\\s+app)?$",
+                    "^(?:google|search\\s+google\\s+for|search\\s+(?:the\\s+)?web\\s+for)\\s+(.+)$",
                     java.util.regex.Pattern.CASE_INSENSITIVE).matcher(clean);
             if (m.matches()) {
-                String app = m.group(1).trim();
-                if (!app.isEmpty()) {
-                    out.add(new ToolCall(TOOL_OPEN_APP, new JSONObject().put("app", app)));
-                    return out;
+                out.add(new ToolCall(TOOL_OPEN_APP, new JSONObject()
+                        .put("app", "chrome")
+                        .put("query", m.group(1).trim())));
+                return out;
+            }
+
+            m = java.util.regex.Pattern.compile(
+                    "^(?:open\\s+(?:url|website|site|link)|browse|visit|go\\s+to)\\s+(\\S+)$",
+                    java.util.regex.Pattern.CASE_INSENSITIVE).matcher(clean);
+            if (m.matches()) {
+                out.add(new ToolCall(TOOL_OPEN_APP, new JSONObject()
+                        .put("app", "browser")
+                        .put("query", m.group(1).trim())));
+                return out;
+            }
+
+            m = java.util.regex.Pattern.compile(
+                    "^(?:open\\s+)?(?:android\\s+)?settings\\s+([a-z-]+)$",
+                    java.util.regex.Pattern.CASE_INSENSITIVE).matcher(clean);
+            if (m.matches()) {
+                out.add(new ToolCall(TOOL_OPEN_APP, new JSONObject()
+                        .put("app", "settings")
+                        .put("query", m.group(1).trim())));
+                return out;
+            }
+
+            if (!java.util.regex.Pattern.compile("(?i)\\b(?:and|then)\\b").matcher(clean).find()) {
+                m = java.util.regex.Pattern.compile(
+                        "^(?:open|launch|start)\\s+(?:the\\s+|an?\\s+)?(?:app\\s+)?(.+?)(?:\\s+app)?$",
+                        java.util.regex.Pattern.CASE_INSENSITIVE).matcher(clean);
+                if (m.matches()) {
+                    String app = m.group(1).trim();
+                    if (!app.isEmpty()) {
+                        out.add(new ToolCall(TOOL_OPEN_APP, new JSONObject().put("app", app)));
+                        return out;
+                    }
                 }
             }
         } catch (Exception ignored) {
@@ -826,7 +1006,7 @@ public class NeedleToolRouter {
                 body.put("prompt", instruction);
                 body.put("execute", false);
                 body.put("confidence_threshold", 0.30);
-                body.put("protected_tools", new JSONArray().put("send_sms").put("make_phone_call"));
+                body.put("protected_tools", new JSONArray().put("send_sms").put("send_whatsapp_message").put("make_phone_call"));
                 KyrosHttp.Response response = KyrosHttp.postJson(
                         needleRouterUrl(), body,
                         java.util.Collections.singletonMap("Origin", base),
@@ -888,6 +1068,12 @@ public class NeedleToolRouter {
             if ("make_phone_call".equals(name)) {
                 String target = args.optString("phone_number", args.optString("contact_name", ""));
                 return new ToolCall(TOOL_PLACE_CALL, new JSONObject().put("target", target));
+            }
+            if ("send_whatsapp_message".equals(name)) {
+                String target = args.optString("contact_or_phone", args.optString("phone_number", ""));
+                String text = args.optString("message", args.optString("text", ""));
+                return new ToolCall(TOOL_WHATSAPP_MESSAGE,
+                        new JSONObject().put("target", target).put("text", text));
             }
             if ("forward_to_accessibility_service".equals(name)) {
                 String instruction = args.optString("instruction", originalInstruction);
@@ -978,7 +1164,14 @@ public class NeedleToolRouter {
             } else if (pkg.contains("maps")) {
                 view.setData(Uri.parse("geo:0,0?q=" + encoded));
             } else if (pkg.contains("chrome") || "browser".equals(key)) {
-                view.setData(Uri.parse("https://www.google.com/search?q=" + encoded));
+                String qTrim = query.trim();
+                boolean looksUrl = qTrim.matches("(?i)^(?:https?://)?[a-z0-9-]+(?:\\.[a-z0-9-]+)+(?:/.*)?$");
+                if (looksUrl) {
+                    String target = qTrim.matches("(?i)^https?://.*") ? qTrim : "https://" + qTrim;
+                    view.setData(Uri.parse(target));
+                } else {
+                    view.setData(Uri.parse("https://www.google.com/search?q=" + encoded));
+                }
             } else if (pkg.contains("vending")) {
                 view.setData(Uri.parse("market://search?q=" + encoded));
             } else if (pkg.contains("whatsapp")) {
@@ -1061,7 +1254,7 @@ public class NeedleToolRouter {
                 body.put("execute", true);
                 body.put("confidence_threshold", 0.30);
                 if (!approved) {
-                    body.put("protected_tools", new JSONArray().put("send_sms").put("make_phone_call"));
+                    body.put("protected_tools", new JSONArray().put("send_sms").put("send_whatsapp_message").put("make_phone_call"));
                 }
                 KyrosHttp.Response response = KyrosHttp.postJson(
                         needleRouterUrl(), body,
@@ -1132,12 +1325,37 @@ public class NeedleToolRouter {
                 JSONObject output = item.optJSONObject("output");
                 String detail = "";
                 if (output != null) {
+                    JSONObject data = output.optJSONObject("data");
+                    JSONObject nestedResult = output.optJSONObject("result");
+                    JSONObject nestedData = nestedResult == null ? null : nestedResult.optJSONObject("data");
                     if (!output.optBoolean("ok", true)) {
                         detail = output.optString("error", output.optString("stderr", "failed"));
-                    } else if (output.opt("data") != null) {
-                        detail = output.opt("data").toString();
+                    } else if (output.optBoolean("executed", false) && nestedResult != null
+                            && !nestedResult.optBoolean("ok", false)) {
+                        detail = nestedResult.optString("error", "action failed");
+                    } else if (!TextUtils.isEmpty(output.optString("text", ""))) {
+                        String pkg = output.optString("package", "");
+                        String screenText = output.optString("text", "");
+                        detail = (pkg.isEmpty() ? "Screen" : "Screen (" + pkg + ")")
+                                + ": " + screenText.substring(0, Math.min(700, screenText.length()));
+                    } else if (nestedData != null && !TextUtils.isEmpty(nestedData.optString("text", ""))) {
+                        String pkg = nestedData.optString("package", "");
+                        String screenText = nestedData.optString("text", "");
+                        detail = (pkg.isEmpty() ? "Screen" : "Screen (" + pkg + ")")
+                                + ": " + screenText.substring(0, Math.min(700, screenText.length()));
+                    } else if (output.optBoolean("draft_opened", false)) {
+                        String who = output.optString("contact", output.optString("phone_number", "contact"));
+                        detail = "Opened WhatsApp draft for " + who + " (Send is not tapped automatically).";
+                    } else if (output.optBoolean("timeout", false)) {
+                        detail = output.optString("note", "Sent to AccessibilityService, but no confirmation arrived in time.");
+                    } else if (output.optBoolean("queued", false) && !output.optBoolean("executed", false)) {
+                        detail = output.optString("note", output.optString("stdout", "Queued for AccessibilityService."));
                     } else if (!TextUtils.isEmpty(output.optString("stdout", ""))) {
                         detail = output.optString("stdout", "");
+                    } else if (nestedResult != null && nestedResult.optBoolean("ok", false)) {
+                        detail = "Completed via Accessibility Service.";
+                    } else if (data != null && data.length() > 0) {
+                        detail = data.toString();
                     } else if (!TextUtils.isEmpty(output.optString("state", ""))) {
                         detail = output.optString("state", "");
                     } else {

@@ -190,6 +190,14 @@ public class ConversationProviderRouter {
     }
 
     private Result runRouting(String prompt, List<Message> history, String forcedProvider) {
+        // Screen/chat reading, chaining (screen -> notes) and screen-aware actions need the
+        // backend HUD route so it can fetch fresh Accessibility nodes and inject them safely.
+        if (NeedleToolRouter.needsScreenContext(prompt)) {
+            Result screenBackend = askKyrosBackend(prompt, false);
+            if (screenBackend.ok) {
+                return screenBackend;
+            }
+        }
         String mode = forcedProvider != null
                 ? KyrosPrefs.MODE_MANUAL
                 : KyrosPrefs.getProviderMode(appContext);

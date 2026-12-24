@@ -3,6 +3,8 @@ package com.sandeep.kyros;
 import android.accessibilityservice.AccessibilityService;
 import android.accessibilityservice.GestureDescription;
 import android.content.Intent;
+import android.content.pm.PackageManager;
+import android.content.pm.ResolveInfo;
 import android.graphics.Path;
 import android.graphics.Rect;
 import android.os.Build;
@@ -19,9 +21,11 @@ import org.json.JSONObject;
 
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
@@ -210,10 +214,23 @@ public class KyrosAccessibilityService extends AccessibilityService {
                 }
                 break;
             case "clickText":
-                performClickText(target, callback);
+                int textRetries = act.optInt("scroll_retries", 0);
+                if (textRetries > 0) {
+                    clickTextScroll(target, textRetries, callback);
+                } else {
+                    performClickText(target, callback);
+                }
+                break;
+            case "clickTextScroll":
+                clickTextScroll(target, act.optInt("scroll_retries", 3), callback);
                 break;
             case "typeText":
-                typeText(value, callback);
+                typeText(
+                        value,
+                        act.optBoolean("focus_first_editable", true),
+                        act.optBoolean("append", false),
+                        target,
+                        callback);
                 break;
             case "tap_xy":
             case "tap":
@@ -232,6 +249,9 @@ public class KyrosAccessibilityService extends AccessibilityService {
                 break;
             case "openApp":
                 openApp(target.isEmpty() ? value : target, callback);
+                break;
+            case "openAppLabel":
+                openAppLabel(target.isEmpty() ? value : target, callback);
                 break;
             case "game_macro":
                 JSONArray steps = act.optJSONArray("steps");
@@ -261,6 +281,122 @@ public class KyrosAccessibilityService extends AccessibilityService {
         } catch (Exception exc) {
             finish(callback, ActionResult.fail("openApp failed: " + exc.getMessage()));
         }
+    }
+
+    /** Resolve an installed app by launcher label (e.g. "Notes", "Notepad", "Chrome") or package name. */
+    private void openAppLabel(String label, ActionCallback callback) {
+        runOnMain(() -> {
+            if (!active) {
+                finish(callback, ActionResult.fail("Accessibility service is not connected."));
+                return;
+            }
+            String raw = label == null ? "" : label.trim();
+            if (raw.isEmpty()) {
+                finish(callback, ActionResult.fail("App label is required."));
+                return;
+            }
+            try {
+                PackageManager pm = getPackageManager();
+                if (raw.contains(".") && !raw.contains(" ")) {
+                    Intent direct = pm.getLaunchIntentForPackage(raw);
+                    if (direct != null) {
+                        direct.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                        startActivity(direct);
+                        JSONObject data = new JSONObject();
+                        data.put("app", raw);
+                        data.put("package", raw);
+                        finish(callback, ActionResult.ok(data));
+                        return;
+                    }
+                }
+                String key = raw.toLowerCase(Locale.ROOT);
+                String normTarget = normalizeAppKey(key);
+                Intent query = new Intent(Intent.ACTION_MAIN);
+                query.addCategory(Intent.CATEGORY_LAUNCHER);
+                List<ResolveInfo> apps = pm.queryIntentActivities(query, 0);
+                String bestPackage = "";
+                String bestLabel = "";
+                int bestScore = 0;
+                for (ResolveInfo info : apps) {
+                    if (info == null || info.activityInfo == null) {
+                        continue;
+                    }
+                    CharSequence cs = info.loadLabel(pm);
+                    String appLabel = cs == null ? "" : cs.toString().trim();
+                    String appLabelLower = appLabel.toLowerCase(Locale.ROOT);
+                    String pkg = info.activityInfo.packageName == null ? "" : info.activityInfo.packageName;
+                    String pkgLower = pkg.toLowerCase(Locale.ROOT);
+                    String normLabel = normalizeAppKey(appLabelLower);
+                    String normPkg = normalizeAppKey(pkgLower);
+                    int score = 0;
+                    if (appLabelLower.equals(key) || normLabel.equals(normTarget)) {
+                        score = 100;
+                    } else if (pkgLower.equals(key) || normPkg.equals(normTarget)) {
+                        score = 95;
+                    } else if (appMatchesAlias(key, normTarget, appLabelLower, normLabel, pkgLower, normPkg)) {
+                        score = 70;
+                    } else if (!normTarget.isEmpty() && normLabel.contains(normTarget)) {
+                        score = 60;
+                    } else if (!normTarget.isEmpty() && normPkg.contains(normTarget)) {
+                        score = 50;
+                    }
+                    if (score > bestScore) {
+                        bestScore = score;
+                        bestPackage = pkg;
+                        bestLabel = appLabel;
+                    }
+                }
+                if (bestPackage.isEmpty()) {
+                    finish(callback, ActionResult.fail("No installed app matched '" + raw + "'."));
+                    return;
+                }
+                Intent launch = pm.getLaunchIntentForPackage(bestPackage);
+                if (launch == null) {
+                    finish(callback, ActionResult.fail("App '" + raw + "' has no launchable activity."));
+                    return;
+                }
+                launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                startActivity(launch);
+                JSONObject data = new JSONObject();
+                data.put("app", bestLabel.isEmpty() ? raw : bestLabel);
+                data.put("package", bestPackage);
+                finish(callback, ActionResult.ok(data));
+            } catch (Exception exc) {
+                finish(callback, ActionResult.fail("Could not open app '" + raw + "': " + exc.getMessage()));
+            }
+        });
+    }
+
+    private String normalizeAppKey(String value) {
+        return value == null ? "" : value.toLowerCase(Locale.ROOT).replaceAll("[^a-z0-9]", "");
+    }
+
+    private boolean appMatchesAlias(String key, String normTarget, String labelLower,
+                                    String normLabel, String pkgLower, String normPkg) {
+        String probe = key + " " + normTarget;
+        if (probe.contains("notepad") || probe.contains("note") || probe.contains("notebook")) {
+            return labelLower.contains("note") || labelLower.contains("keep") || labelLower.contains("memo")
+                    || normLabel.contains("note") || normPkg.contains("note") || normPkg.contains("keep")
+                    || normPkg.contains("memo") || pkgLower.contains("notes");
+        }
+        if (probe.contains("browser") || probe.contains("chrome") || probe.contains("internet")) {
+            return normPkg.contains("chrome") || normPkg.contains("browser") || normLabel.contains("chrome")
+                    || normLabel.contains("browser");
+        }
+        if (probe.contains("chatgpt") || probe.contains("openai")) {
+            return normPkg.contains("chatgpt") || normPkg.contains("openai") || normLabel.contains("chatgpt");
+        }
+        if (probe.contains("gemini")) {
+            return normPkg.contains("bard") || normPkg.contains("gemini") || normLabel.contains("gemini");
+        }
+        if (probe.contains("recorder") || probe.contains("voice")) {
+            return normPkg.contains("recorder") || normLabel.contains("recorder");
+        }
+        if (probe.contains("files") || probe.contains("file manager")) {
+            return normPkg.contains("documentsui") || normPkg.contains("filemanager")
+                    || normLabel.contains("files") || normLabel.contains("file manager");
+        }
+        return false;
     }
 
     private ActionResult globalResult(boolean ok, String action) {
@@ -387,7 +523,42 @@ public class KyrosAccessibilityService extends AccessibilityService {
         out.put("package", root.getPackageName() == null ? "" : root.getPackageName().toString());
         collectNodes(root, nodes, 0, new int[]{0});
         out.put("nodes", nodes);
+        out.put("text", buildScreenText(nodes));
         return out;
+    }
+
+    private String buildScreenText(JSONArray nodes) {
+        if (nodes == null) {
+            return "";
+        }
+        StringBuilder sb = new StringBuilder();
+        Set<String> seen = new HashSet<>();
+        for (int i = 0; i < nodes.length(); i++) {
+            JSONObject item = nodes.optJSONObject(i);
+            if (item == null) {
+                continue;
+            }
+            String label = item.optString("text", "").trim();
+            if (label.isEmpty()) {
+                label = item.optString("desc", "").trim();
+            }
+            if (label.isEmpty()) {
+                continue;
+            }
+            label = label.replaceAll("\\s+", " ");
+            String key = label.toLowerCase(Locale.ROOT);
+            if (!seen.add(key)) {
+                continue;
+            }
+            if (sb.length() > 0) {
+                sb.append(" | ");
+            }
+            sb.append(label);
+            if (sb.length() >= 2200) {
+                return sb.substring(0, 2200);
+            }
+        }
+        return sb.toString();
     }
 
     private void collectNodes(AccessibilityNodeInfo node, JSONArray out, int depth, int[] count) {
@@ -441,7 +612,12 @@ public class KyrosAccessibilityService extends AccessibilityService {
                 return;
             }
             if (clickNode(node)) {
-                finish(callback, ActionResult.ok("Clicked '" + text + "'."));
+                JSONObject data = new JSONObject();
+                try {
+                    data.put("clicked", text == null ? "" : text);
+                } catch (Exception ignored) {
+                }
+                finish(callback, ActionResult.ok(data));
                 return;
             }
             Rect rect = new Rect();
@@ -454,25 +630,172 @@ public class KyrosAccessibilityService extends AccessibilityService {
         });
     }
 
-    public void typeText(String value, ActionCallback callback) {
-        runOnMain(() -> {
-            if (!active) {
-                finish(callback, ActionResult.fail("Accessibility service is not connected."));
+    /** Find a control by text, scrolling down up to retries times when it is not visible yet. */
+    public void clickTextScroll(String text, int retries, ActionCallback callback) {
+        int bounded = Math.max(0, Math.min(5, retries));
+        runOnMain(() -> clickTextScrollAttempt(text, bounded, 0, callback));
+    }
+
+    private void clickTextScrollAttempt(String text, int retriesLeft, int scrollsDone, ActionCallback callback) {
+        if (!active) {
+            finish(callback, ActionResult.fail("Accessibility service is not connected."));
+            return;
+        }
+        AccessibilityNodeInfo node = findBestNode(text, false);
+        if (node != null) {
+            if (clickNode(node)) {
+                JSONObject data = new JSONObject();
+                try {
+                    data.put("clicked", text == null ? "" : text);
+                    data.put("scrolls", scrollsDone);
+                } catch (Exception ignored) {
+                }
+                finish(callback, ActionResult.ok(data));
                 return;
             }
-            AccessibilityNodeInfo root = getRootInActiveWindow();
-            AccessibilityNodeInfo focused = root == null ? null
-                    : root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT);
-            if (focused == null) {
-                finish(callback, ActionResult.fail("No focused text field."));
+            Rect rect = new Rect();
+            node.getBoundsInScreen(rect);
+            if (rect.width() > 0 && rect.height() > 0) {
+                tapXY(rect.centerX(), rect.centerY(), callback);
                 return;
             }
-            Bundle args = new Bundle();
-            args.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE,
-                    value == null ? "" : value);
-            boolean ok = focused.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args);
-            finish(callback, ok ? ActionResult.ok("Text entered.") : ActionResult.fail("Text field refused input."));
+        }
+        if (retriesLeft <= 0) {
+            finish(callback, ActionResult.fail(
+                    "No clickable control matched '" + text + "' after " + scrollsDone + " scroll(s)."));
+            return;
+        }
+        scroll("down", scrollResult -> {
+            if (!scrollResult.ok) {
+                finish(callback, scrollResult);
+                return;
+            }
+            mainHandler.postDelayed(
+                    () -> clickTextScrollAttempt(text, retriesLeft - 1, scrollsDone + 1, callback), 320L);
         });
+    }
+
+    public void typeText(String value, ActionCallback callback) {
+        typeText(value, true, false, "", callback);
+    }
+
+    /**
+     * Type into the focused field, or focus/tap the first editable field when needed.
+     * append=true concatenates with any existing field text instead of replacing it.
+     */
+    public void typeText(String value, boolean focusFirstEditable, boolean append,
+                         String target, ActionCallback callback) {
+        String safeValue = value == null ? "" : value;
+        runOnMain(() -> typeTextAttempt(safeValue, focusFirstEditable, append, target, callback, 0));
+    }
+
+    private void typeTextAttempt(String value, boolean focusFirstEditable, boolean append,
+                                 String target, ActionCallback callback, int attempt) {
+        if (!active) {
+            finish(callback, ActionResult.fail("Accessibility service is not connected."));
+            return;
+        }
+        AccessibilityNodeInfo root = getRootInActiveWindow();
+        AccessibilityNodeInfo focused = root == null ? null
+                : root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT);
+        AccessibilityNodeInfo editable;
+        if (focused != null && focused.isEditable()) {
+            editable = focused;
+        } else if (focusFirstEditable) {
+            editable = findEditableNode(root, target);
+        } else {
+            editable = null;
+        }
+        if (editable == null && attempt < 3) {
+            mainHandler.postDelayed(
+                    () -> typeTextAttempt(value, focusFirstEditable, append, target, callback, attempt + 1), 360L);
+            return;
+        }
+        if (editable == null) {
+            finish(callback, ActionResult.fail("No editable text field found."));
+            return;
+        }
+        boolean wasFocused = (focused != null && focused.equals(editable));
+        String finalValue = value;
+        if (append) {
+            String existing = editable.getText() == null ? "" : editable.getText().toString();
+            if (!existing.isEmpty()) {
+                String sep = existing.endsWith(" ") || existing.endsWith("\n") ? "" : " ";
+                finalValue = existing + sep + value;
+            }
+        }
+        Bundle args = new Bundle();
+        args.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, finalValue);
+        boolean ok = editable.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args);
+        if (ok) {
+            JSONObject data = new JSONObject();
+            try {
+                data.put("typed", true);
+                data.put("appended", append);
+                data.put("chars", finalValue.length());
+                data.put("focused_first", !wasFocused);
+            } catch (Exception ignored) {
+            }
+            finish(callback, ActionResult.ok(data));
+            return;
+        }
+        // Not accepted yet: focus and tap the editable field, then retry on the next tick.
+        if (!wasFocused) {
+            editable.performAction(AccessibilityNodeInfo.ACTION_FOCUS);
+        }
+        Rect rect = new Rect();
+        editable.getBoundsInScreen(rect);
+        if (attempt < 2 && rect.width() > 0 && rect.height() > 0 && Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+            if (attempt == 0) {
+                editable.performAction(AccessibilityNodeInfo.ACTION_CLICK);
+            }
+            try {
+                Path path = new Path();
+                path.moveTo(rect.centerX(), rect.centerY());
+                GestureDescription.StrokeDescription stroke =
+                        new GestureDescription.StrokeDescription(path, 0, 60);
+                dispatchGesture(new GestureDescription.Builder().addStroke(stroke).build(), null, null);
+            } catch (Exception ignored) {
+            }
+            mainHandler.postDelayed(
+                    () -> typeTextAttempt(value, focusFirstEditable, append, target, callback, attempt + 1), 360L);
+            return;
+        }
+        finish(callback, ActionResult.fail("Text field refused input."));
+    }
+
+    private AccessibilityNodeInfo findEditableNode(AccessibilityNodeInfo root, String target) {
+        if (root == null) {
+            return null;
+        }
+        if (target != null && !target.trim().isEmpty()) {
+            AccessibilityNodeInfo hinted = findBestNode(target, true);
+            if (hinted != null && hinted.isEditable()) {
+                return hinted;
+            }
+        }
+        List<AccessibilityNodeInfo> editables = new ArrayList<>();
+        collectEditableNodes(root, editables, 0);
+        for (AccessibilityNodeInfo node : editables) {
+            Rect rect = new Rect();
+            node.getBoundsInScreen(rect);
+            if (rect.width() > 0 && rect.height() > 0 && node.isEnabled()) {
+                return node;
+            }
+        }
+        return editables.isEmpty() ? null : editables.get(0);
+    }
+
+    private void collectEditableNodes(AccessibilityNodeInfo node, List<AccessibilityNodeInfo> out, int depth) {
+        if (node == null || depth > 14 || out.size() >= 20) {
+            return;
+        }
+        if (node.isEditable() && node.isEnabled()) {
+            out.add(node);
+        }
+        for (int i = 0; i < node.getChildCount(); i++) {
+            collectEditableNodes(node.getChild(i), out, depth + 1);
+        }
     }
 
     /**
